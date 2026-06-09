@@ -26,17 +26,17 @@ pub async fn scrape_series(url: &str) -> Result<SeriesData, ServerFnError> {
         ));
     }
 
-    log!("Parsing URL: {}...", url);
     let slug = parse_url(url)?;
     let series_title = slug.replace("-", " ").to_uppercase();
-    log!("Parsed URL successfully: {:?}", slug);
+    log!("[afl] slug: {}", slug);
 
-    log!("Sending a GET request to fetch the page content...");
     let body = fetch_page(url).await?;
-    log!("Response received, body length: {} bytes", body.len());
-
     let episodes = parse_episodes_from_html(&body);
-    log!("Total episodes found: {}", episodes.len());
+    log!(
+        "[afl] page fetched ({} bytes), parsed {} episodes",
+        body.len(),
+        episodes.len()
+    );
 
     Ok(SeriesData::new(&slug, &series_title, &episodes))
 }
@@ -49,14 +49,9 @@ pub async fn store_series(
 ) -> Result<(Uuid, u64, u64), ServerFnError> {
     let state = expect_context::<AppState>();
 
-    log!(
-        "Finding or creating series '{}' with anidb_id={:?}...",
-        data.slug,
-        anidb_id
-    );
     let series = find_or_create_series(&state.db, &data.slug, &data.title, anidb_id).await?;
     let series_uuid = series.id;
-    log!("Series ready: {} (id={})", data.slug, series_uuid);
+    log!("[db] series ready: {} (id={})", data.slug, series_uuid);
 
     let models = data
         .episodes
@@ -76,12 +71,7 @@ pub async fn store_series(
         })
         .collect();
     let (created, skipped) = create_episodes(&state.db, models).await?;
-    log!(
-        "Episode bulk creation complete for series '{}': {} created, {} skipped (duplicates)",
-        data.slug,
-        created,
-        skipped
-    );
+    log!("[db] episodes: {} created, {} skipped", created, skipped);
 
     Ok((series_uuid, created, skipped))
 }
@@ -105,7 +95,6 @@ async fn fetch_page(url: &str) -> Result<String, ServerFnError> {
         )));
     }
 
-    log!("HTTP request successful, reading response body...");
     Ok(response.text().await?)
 }
 

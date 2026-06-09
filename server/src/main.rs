@@ -19,7 +19,7 @@ const DUMP_NAME: &str = "anime-titles";
 async fn main() {
     dotenvy::dotenv().ok();
 
-    log!("Starting Seiten server...");
+    log!("=== Seiten startup ===");
     let db_url = match std::env::var("DATABASE_URL") {
         Ok(val) => val,
         Err(e) => {
@@ -44,23 +44,18 @@ async fn main() {
             panic!("Failed to connect to database: {}", e);
         }
     };
-    log!("Database connected successfully");
+    log!("  database connected");
 
-    log!("Starting schema sync...");
     match db.get_schema_registry("entity::*").sync(&db).await {
-        Ok(_) => log!("Schema sync successful"),
+        Ok(_) => log!("  schema synced"),
         Err(e) => {
             panic!("Schema sync failed: {}", e);
         }
     }
-    log!("Schema sync completed");
 
     // Check if we need to refresh the AniDB titles dump
-    match sync_anidb_titles(&db).await {
-        Ok(_) => log!("AniDB titles are up to date"),
-        Err(e) => {
-            panic!("Failed to sync AniDB titles: {}", e);
-        }
+    if let Err(e) = sync_anidb_titles(&db).await {
+        panic!("Failed to sync AniDB titles: {}", e);
     }
 
     let conf = get_configuration(None).unwrap();
@@ -89,7 +84,7 @@ async fn main() {
 
     // run our app with hyper
     // `axum::Server` is a re-export of `hyper::Server`
-    log!("listening on http://{}", &addr);
+    log!("=== Ready - listening on http://{} ===", &addr);
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     axum::serve(listener, app.into_make_service())
         .await
@@ -110,7 +105,7 @@ fn should_fetch_dump(meta: Option<&anidb_dump_meta::Model>) -> bool {
 /// This will be called at server startup.
 /// We are using Box<dyn Error> for simplicity in error handling since the function can fail in multiple ways.
 async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::error::Error>> {
-    log!("Checking AniDB titles dump...");
+    log!("AniDB titles dump:");
     let existing_meta = AnidbDumpMeta::find()
         .filter(anidb_dump_meta::Column::DumpName.eq(DUMP_NAME))
         .one(db)
@@ -119,14 +114,15 @@ async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::e
     if !should_fetch_dump(existing_meta.as_ref()) {
         if let Some(ref meta) = existing_meta {
             log!(
-                "AniDB dump is fresh (last fetched: {:?}), skipping download",
+                "  fresh (last fetched {}), skipping download",
                 meta.last_fetched
+                    .map_or("never".to_string(), |t| t.to_string())
             );
         }
         return Ok(());
     }
 
-    log!("Fetching AniDB titles dump from {}", ANIDB_DUMP_URL);
+    log!("  downloading from {}", ANIDB_DUMP_URL);
     // Using AppState won't work here because this function is called at startup
     let client = reqwest::Client::builder()
         .user_agent("Seiten/1.0")
@@ -139,15 +135,14 @@ async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::e
         false => return Err(format!("Failed to download dump: HTTP {}", status).into()),
     }
     let compressed_bytes = response.bytes().await?;
-    log!("Downloaded {} bytes", compressed_bytes.len());
-
-    log!("Decompressing AniDB dump...");
     let mut decoder = GzDecoder::new(&compressed_bytes[..]);
     let mut content = String::new();
     decoder.read_to_string(&mut content)?;
-    log!("Decompressed dump size: {} bytes", content.len());
-
-    log!("Parsing dump...");
+    log!(
+        "  downloaded {} bytes ({} bytes decompressed)",
+        compressed_bytes.len(),
+        content.len()
+    );
     let mut dump_created: Option<String> = None;
     let mut titles: Vec<anidb_title::ActiveModel> = Vec::new();
 
@@ -196,7 +191,7 @@ async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::e
 
         titles.push(new_title);
     }
-    log!("Parsed {} titles from dump", titles.len());
+    log!("  parsed {} titles", titles.len());
 
     // Clear existing titles only once we've successfully parsed the new ones.
     AnidbTitle::delete_many().exec(db).await?;
@@ -211,46 +206,30 @@ async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::e
         AnidbTitle::insert_many(chunk.to_vec()).exec(db).await?;
     }
 
-    log!(
-        "Dump parsing complete. Imported {} titles from AniDB dump",
-        entry_count
-    );
+    log!("  imported {} titles", entry_count);
 
     let now = Local::now().naive_local();
     match existing_meta {
         Some(existing) => {
-            log!(
-                "Updating AniDB dump meta: last_fetched={:?}, dump_created={:?}, entry_count={}",
-                &now,
-                &dump_created,
-                entry_count
-            );
             let mut updated: anidb_dump_meta::ActiveModel = existing.into();
             updated.last_fetched = Set(Some(now));
             updated.dump_created = Set(dump_created.clone());
             updated.entry_count = Set(Some(entry_count));
             updated.update(db).await?;
-            log!("AniDB dump meta updated successfully");
+            log!("  dump meta updated (dump created: {:?})", dump_created);
         }
         None => {
-            log!(
-            "Inserting new AniDB dump meta: last_fetched={:?}, dump_created={:?}, entry_count={}",
-            &now,
-            &dump_created,
-            entry_count
-        );
             let new_meta = anidb_dump_meta::ActiveModel {
                 id: Set(Uuid::new_v4()),
                 dump_name: Set(DUMP_NAME.to_string()),
                 last_fetched: Set(Some(now)),
-                dump_created: Set(dump_created),
+                dump_created: Set(dump_created.clone()),
                 entry_count: Set(Some(entry_count)),
             };
             AnidbDumpMeta::insert(new_meta).exec(db).await?;
-            log!("Inserted new AniDB dump meta successfully");
+            log!("  dump meta created (dump created: {:?})", dump_created);
         }
     }
-    log!("AniDB titles sync completed successfully");
 
     Ok(())
 }

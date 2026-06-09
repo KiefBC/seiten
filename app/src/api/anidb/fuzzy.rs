@@ -87,7 +87,7 @@ pub fn fuzzy_match_title(query: &str, titles: &[TitleEntry]) -> Option<FuzzyMatc
     }
 
     let normalized_query = normalize_title(query);
-    log!("Normalized query: '{}' -> '{}'", query, normalized_query);
+    log!("[fuzzy]   normalized '{}' -> '{}'", query, normalized_query);
 
     let title_strings: Vec<&str> = titles.iter().map(|t| t.title.as_str()).collect();
     let matches = fuzzy_search_best_n(&normalized_query, &title_strings, TOP_N);
@@ -100,7 +100,7 @@ pub fn fuzzy_match_title(query: &str, titles: &[TitleEntry]) -> Option<FuzzyMatc
             let adjusted_score = (score + title_type_boost(&entry.title_type)).min(1.0);
 
             log!(
-                "  Match: '{}' (anime_id={}, score={:.3}, adjusted={:.3}, type={:?})",
+                "[fuzzy]   candidate '{}' (anime_id={}, score={:.3}, adjusted={:.3}, type={:?})",
                 title_str,
                 entry.anime_id,
                 score,
@@ -133,13 +133,12 @@ pub fn fuzzy_match_title(query: &str, titles: &[TitleEntry]) -> Option<FuzzyMatc
 ///
 /// This approach optimizes performance by reducing the search space in common cases.
 pub async fn smart_fuzzy_match(query: &str, db: &DatabaseConnection) -> Option<FuzzyMatchResult> {
-    log!("Fuzzy matching: '{}'", query);
+    log!("[fuzzy] matching '{}'", query);
 
     // Pass 1: Exact match (case-insensitive)
-    log!("Pass 1: Trying exact match...");
     match super::find_anime_id_by_exact_title(db, query).await {
         Ok(Some(anime_id)) => {
-            log!("Found exact match: anime_id={}", anime_id);
+            log!("[fuzzy]   pass 1 exact match -> anime_id={}", anime_id);
             return Some(FuzzyMatchResult {
                 anime_id,
                 matched_title: query.to_string(),
@@ -149,59 +148,57 @@ pub async fn smart_fuzzy_match(query: &str, db: &DatabaseConnection) -> Option<F
             });
         }
         Ok(None) => {
-            log!("No exact match found");
+            log!("[fuzzy]   pass 1 exact: no match");
         }
         Err(e) => {
-            log!("Error during exact match lookup: {:?}", e);
+            log!("[fuzzy]   pass 1 error: {:?}", e);
         }
     }
 
     // Pass 2: Fuzzy match against English titles only
-    log!("Pass 2: Trying fuzzy match against English titles...");
     match super::get_english_titles(db).await {
         Ok(english_titles) => {
-            log!(
-                "Loaded {} English titles for fuzzy matching",
-                english_titles.len()
-            );
             if let Some(result) = fuzzy_match_title(query, &english_titles) {
                 log!(
-                    "Found fuzzy match in English titles: '{}' (anime_id={}, score={:.3})",
+                    "[fuzzy]   pass 2 ({} en/x-jat titles) -> '{}' (anime_id={}, score={:.3})",
+                    english_titles.len(),
                     result.matched_title,
                     result.anime_id,
                     result.score
                 );
                 return Some(result);
             }
-            log!("No fuzzy match found in English titles");
+            log!(
+                "[fuzzy]   pass 2 ({} en/x-jat titles): no match",
+                english_titles.len()
+            );
         }
         Err(e) => {
-            log!("Error loading English titles: {:?}", e);
+            log!("[fuzzy]   pass 2 error: {:?}", e);
         }
     }
 
     // Pass 3: Fuzzy match against all titles
-    log!("Pass 3: Trying fuzzy match against all titles...");
     match super::get_all_titles(db).await {
         Ok(all_titles) => {
-            log!("Loaded {} total titles for fuzzy matching", all_titles.len());
             if let Some(result) = fuzzy_match_title(query, &all_titles) {
                 log!(
-                    "Found fuzzy match in all titles: '{}' (anime_id={}, score={:.3})",
+                    "[fuzzy]   pass 3 ({} titles) -> '{}' (anime_id={}, score={:.3})",
+                    all_titles.len(),
                     result.matched_title,
                     result.anime_id,
                     result.score
                 );
                 return Some(result);
             }
-            log!("No fuzzy match found in all titles");
+            log!("[fuzzy]   pass 3 ({} titles): no match", all_titles.len());
         }
         Err(e) => {
-            log!("Error loading all titles: {:?}", e);
+            log!("[fuzzy]   pass 3 error: {:?}", e);
         }
     }
 
-    log!("No match found for '{}'", query);
+    log!("[fuzzy] no match found for '{}'", query);
     None
 }
 

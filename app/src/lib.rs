@@ -92,59 +92,36 @@ pub fn App() -> impl IntoView {
 pub async fn scrape_anime_series(url: String) -> Result<SeriesData, ServerFnError> {
     use crate::api::{anidb, animefillerlist};
 
+    log!("");
+    log!("=== Scrape: {} ===", url);
     let data = animefillerlist::scrape_series(&url).await?;
 
     let state = expect_context::<AppState>();
     // A failed match is not an error — store the series without an AniDB id.
-    let anidb_id = match anidb::fuzzy::smart_fuzzy_match(&data.title, &state.db).await {
-        Some(result) => {
-            log!(
-                "Found fuzzy match: '{}' -> '{}' (anime_id={}, score={:.3})",
-                data.title,
-                result.matched_title,
-                result.anime_id,
-                result.score
-            );
-            Some(result.anime_id)
-        }
-        None => {
-            log!(
-                "No fuzzy match found for '{}', proceeding without AniDB ID",
-                data.title
-            );
-            None
-        }
-    };
+    let anidb_id = anidb::fuzzy::smart_fuzzy_match(&data.title, &state.db)
+        .await
+        .map(|result| result.anime_id);
 
     let (series_uuid, _created, _skipped) =
         animefillerlist::store_series(&data, anidb_id).await?;
 
     // Enrichment failure is non-fatal: the basic episode data is already saved.
     if anidb_id.is_some() {
-        match anidb::enrich_series_with_anidb(series_uuid).await {
-            Ok((updated, unmatched)) => {
-                log!(
-                    "Auto-enrichment complete for '{}': {} episodes updated, {} unmatched",
-                    data.slug,
-                    updated,
-                    unmatched
-                );
-            }
-            Err(e) => {
-                log!(
-                    "WARNING: Auto-enrichment failed for '{}': {:?}. Basic data was saved.",
-                    data.slug,
-                    e
-                );
-            }
+        if let Err(e) = anidb::enrich_series_with_anidb(series_uuid).await {
+            log!(
+                "[anidb] WARNING: enrichment failed: {:?}. Basic data was saved.",
+                e
+            );
         }
     } else {
-        log!(
-            "No AniDB ID found for '{}' - skipping auto-enrichment. Manual enrichment may be needed.",
-            data.slug
-        );
+        log!("[anidb] no match found - skipping enrichment");
     }
 
+    log!(
+        "=== Scrape complete: {} ({} episodes) ===",
+        data.slug,
+        data.episodes.len()
+    );
     Ok(data)
 }
 
@@ -162,6 +139,7 @@ fn HomePage() -> impl IntoView {
         RwSignal::new("https://www.animefillerlist.com/shows/naruto-shippuden".to_string());
     let scraped_data = RwSignal::new(Option::<SeriesData>::None);
     let toast = RwSignal::new(Option::<Toast>::None);
+    let is_scraping = RwSignal::new(false);
 
     // Only used for our hydration test
     let count = RwSignal::new(0);
@@ -179,6 +157,7 @@ fn HomePage() -> impl IntoView {
         log!("Scrape clicked with value: {}", input_value.get());
 
         let url = input_value.get();
+        is_scraping.set(true);
         spawn_local(async move {
             log!("Scraping: {}", url);
 
@@ -196,6 +175,7 @@ fn HomePage() -> impl IntoView {
                     show_toast(format!("Scrape failed: {:?}", e), true);
                 }
             }
+            is_scraping.set(false);
         });
     };
 
@@ -224,8 +204,19 @@ fn HomePage() -> impl IntoView {
                             </div>
 
                             <div class="card-actions justify-end mt-6 gap-3">
-                                <button class="btn btn-primary" on:click=on_scrape>
-                                    "Scrape"
+                                <button
+                                    class="btn btn-primary"
+                                    on:click=on_scrape
+                                    prop:disabled=move || is_scraping.get()
+                                >
+                                    {move || if is_scraping.get() {
+                                        view! {
+                                            <span class="loading loading-spinner loading-sm"></span>
+                                            "Scraping..."
+                                        }.into_any()
+                                    } else {
+                                        view! { "Scrape" }.into_any()
+                                    }}
                                 </button>
                             </div>
                         </div>
@@ -235,63 +226,51 @@ fn HomePage() -> impl IntoView {
                         <div class="card-body">
                             <h2 class="card-title text-sm opacity-70">"Output"</h2>
 
-                            <div role="tablist" class="tabs tabs-bordered">
-                                <input type="radio" name="output_tabs" role="tab" class="tab" aria-label="JSON" checked=true/>
-                                <div role="tabpanel" class="tab-content p-4 overflow-hidden">
-                                    <pre class="bg-base-200 p-4 rounded-lg overflow-x-auto text-sm">
-    {r#"{
-  "series": {
-    "title": "One Piece",
-    "slug": "one-piece",
-    "episodes": [
-      {
-        "number": 1,
-        "type": "Canon",
-        "title": "I'm Luffy! The Man Who's Gonna Be King of the Pirates!"
-      },
-      {
-        "number": 2,
-        "type": "Canon",
-        "title": "Enter the Great Swordsman!"
-      },
-      {
-        "number": 131,
-        "type": "Filler",
-        "title": "The First Patient! The Untold Story of the Rumble Ball!"
-      }
-    ]
-  }
-}"#}
-                                    </pre>
-                                </div>
-
-                                <input type="radio" name="output_tabs" role="tab" class="tab" aria-label="RON"/>
-                                <div role="tabpanel" class="tab-content p-4 overflow-hidden">
-                                    <pre class="bg-base-200 p-4 rounded-lg overflow-x-auto text-sm">
-    {r#"Series(
-  title: "One Piece",
-  slug: "one-piece",
-  episodes: [
-    Episode(
-      number: 1,
-      episode_type: Canon,
-      title: Some("I'm Luffy! The Man Who's Gonna Be King of the Pirates!"),
-    ),
-    Episode(
-      number: 2,
-      episode_type: Canon,
-      title: Some("Enter the Great Swordsman!"),
-    ),
-    Episode(
-      number: 131,
-      episode_type: Filler,
-      title: Some("The First Patient! The Untold Story of the Rumble Ball!"),
-    ),
-  ],
-)"#}
-                                    </pre>
-                                </div>
-                            </div>
+                            {move || match scraped_data.get() {
+                                None => view! {
+                                    <p class="text-sm opacity-50">
+                                        "Scrape a series to see its episodes here."
+                                    </p>
+                                }.into_any(),
+                                Some(data) => view! {
+                                    <div>
+                                        <div class="flex items-center gap-3 mb-2">
+                                            <h3 class="text-lg font-bold">{data.title.clone()}</h3>
+                                            <span class="badge badge-neutral">
+                                                {format!("{} episodes", data.episodes.len())}
+                                            </span>
+                                        </div>
+                                        <div class="overflow-x-auto max-h-96 overflow-y-auto">
+                                            <table class="table table-zebra table-pin-rows table-sm">
+                                                <thead>
+                                                    <tr>
+                                                        <th>"#"</th>
+                                                        <th>"Title"</th>
+                                                        <th>"Type"</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {data.episodes.iter().map(|ep| {
+                                                        let (badge_class, label) = match ep.episode_type {
+                                                            EpisodeType::Canon => ("badge badge-success whitespace-nowrap", "Canon"),
+                                                            EpisodeType::Filler => ("badge badge-error whitespace-nowrap", "Filler"),
+                                                            EpisodeType::Mixed => ("badge badge-warning whitespace-nowrap", "Mixed"),
+                                                            EpisodeType::AnimeCanon => ("badge badge-info whitespace-nowrap", "Anime Canon"),
+                                                        };
+                                                        view! {
+                                                            <tr>
+                                                                <td>{ep.ep_number}</td>
+                                                                <td>{ep.eng_title.clone()}</td>
+                                                                <td><span class=badge_class>{label}</span></td>
+                                                            </tr>
+                                                        }
+                                                    }).collect_view()}
+                                                </tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                }.into_any(),
+                            }}
                         </div>
                     </div>
 

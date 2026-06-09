@@ -158,17 +158,13 @@ pub async fn fetch_series(anidb_id: &str) -> Result<AniDBSeriesData, ServerFnErr
         ));
     }
 
-    log!(
-        "Sending a GET request to fetch AniDB series data for ID: {}",
-        anidb_id
-    );
     let body = fetch_anime_xml(anidb_id).await?;
-    log!("AniDB response received, body length: {} bytes", body.len());
 
     let series_data = parse_anidb_xml(&body)?;
     log!(
-        "Parsed AniDB series: '{}' with {} episodes",
+        "[anidb] parsed '{}' ({} bytes, {} episodes)",
         series_data.title_main,
+        body.len(),
         series_data.episodes.len()
     );
 
@@ -200,29 +196,24 @@ pub async fn enrich_series_with_anidb(series_id: Uuid) -> Result<(u64, u64), Ser
         }
     };
 
-    log!(
-        "Enriching series '{}' (id={}) with AniDB data (anidb_id={})",
-        series.slug,
-        series_id,
-        anidb_id
-    );
+    log!("[anidb] enriching '{}' (aid={})", series.slug, anidb_id);
 
     let anidb_data = fetch_series(&anidb_id.to_string()).await?;
 
     let updated_series = update_series_from_anidb(&state.db, series_id, &anidb_data).await?;
     log!(
-        "Series '{}' enriched: type={:?}, episode_count={:?}",
-        updated_series.slug,
-        updated_series.anime_type,
-        updated_series.episode_count
+        "[db] series enriched: type={}, episodes={}",
+        updated_series.anime_type.as_deref().unwrap_or("?"),
+        updated_series
+            .episode_count
+            .map_or("?".to_string(), |c| c.to_string())
     );
 
     let (updated, unmatched) =
         update_episodes_from_anidb(&state.db, series_id, &anidb_data.episodes).await?;
 
     log!(
-        "Episode enrichment complete for '{}': {} updated, {} unmatched",
-        series.slug,
+        "[db] episodes enriched: {} updated, {} unmatched",
         updated,
         unmatched
     );
@@ -239,12 +230,11 @@ async fn fetch_anime_xml(aid: &str) -> Result<String, ServerFnError> {
         "http://api.anidb.net:9001/httpapi?client={}&clientver={}&protover=1&request=anime&aid={}",
         client_id, client_version, aid
     );
-    log!("Fetching AniDB data from: {}...", url);
+    log!("[anidb] GET {}", url);
 
     let state = expect_context::<AppState>();
     let xml = state.http.get(&url).send().await?.text().await?;
 
-    log!("Received AniDB XML: {} bytes", xml.len());
     Ok(xml)
 }
 
