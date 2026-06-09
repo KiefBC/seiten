@@ -1,6 +1,6 @@
 #![allow(unused_imports)]
 use chrono::NaiveDate;
-use leptos::{prelude::*, logging::log};
+use leptos::{logging::log, prelude::*};
 use scraper::{Html, Selector};
 use uuid::Uuid;
 
@@ -15,7 +15,7 @@ use sea_orm::*;
 
 /// Parse episode data from HTML content of an anime episode list page.
 pub fn parse_episodes_from_html(body: &str) -> Vec<EpisodeData> {
-    let dom = Html::parse_document(&body);
+    let dom = Html::parse_document(body);
 
     let table_episode_list_selector =
         Selector::parse("table.EpisodeList tbody tr").expect("Valid CSS selector");
@@ -88,7 +88,11 @@ pub async fn create_episode(
 ) -> Result<Uuid, ServerFnError> {
     let state = expect_context::<AppState>();
 
-    log!("Creating/retrieving episode {} for series {}", episode_num, show_id);
+    log!(
+        "Creating/retrieving episode {} for series {}",
+        episode_num,
+        show_id
+    );
 
     let new_episode = episode::ActiveModel {
         id: Set(Uuid::new_v4()),
@@ -106,7 +110,12 @@ pub async fn create_episode(
 
     match state.episode_store.create(new_episode).await {
         Ok(model) => {
-            log!("Episode {} for series {} ready: {}", episode_num, show_id, model.id);
+            log!(
+                "Episode {} for series {} ready: {}",
+                episode_num,
+                show_id,
+                model.id
+            );
             Ok(model.id)
         }
         Err(e) => Err(ServerFnError::ServerError(format!(
@@ -131,9 +140,7 @@ pub async fn get_episode_by_id(id: Uuid) -> Result<Option<episode::Model>, Serve
 /// List all episodes for a given series, ordered by episode number.
 #[cfg(feature = "ssr")]
 #[server(endpoint = "episodes/list", prefix = "/api/v1")]
-pub async fn list_episodes_by_series(
-    show_id: Uuid,
-) -> Result<Vec<episode::Model>, ServerFnError> {
+pub async fn list_episodes_by_series(show_id: Uuid) -> Result<Vec<episode::Model>, ServerFnError> {
     let state = expect_context::<AppState>();
 
     match state.episode_store.find_by_series(show_id).await {

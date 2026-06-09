@@ -1,5 +1,5 @@
 #![allow(unused_imports)]
-use leptos::{prelude::*, logging::log};
+use leptos::{logging::log, prelude::*};
 use uuid::Uuid;
 
 #[cfg(feature = "ssr")]
@@ -10,7 +10,7 @@ use ::entity::series;
 use sea_orm::*;
 
 /// Create a new series with the given slug and title.
-/// This is idempotent - if the series already exists, returns its UUID.
+/// if the series already exists, returns its UUID.
 #[server(endpoint = "series/create", prefix = "/api/v1")]
 pub async fn create_series(slug: String, title: String) -> Result<Uuid, ServerFnError> {
     let state = expect_context::<AppState>();
@@ -21,9 +21,10 @@ pub async fn create_series(slug: String, title: String) -> Result<Uuid, ServerFn
             log!("Series ready: {} (id={})", slug, model.id);
             Ok(model.id)
         }
-        Err(e) => {
-            Err(ServerFnError::ServerError(format!("Failed to create series: {}", e)))
-        },
+        Err(e) => Err(ServerFnError::ServerError(format!(
+            "Failed to create series: {}",
+            e
+        ))),
     }
 }
 
@@ -50,3 +51,4 @@ pub async fn list_all_series() -> Result<Vec<series::Model>, ServerFnError> {
         Err(e) => Err(ServerFnError::ServerError(e.to_string())),
     }
 }
+
