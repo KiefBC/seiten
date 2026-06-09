@@ -2,28 +2,13 @@ use app::*;
 use axum::Router;
 use chrono::Local;
 use entity::{
-    anidb_dump_meta,
-    anidb_title,
-    prelude::{
-        AnidbDumpMeta,
-        AnidbTitle,
-        TitleType
-    }
+    anidb_dump_meta, anidb_title,
+    prelude::{AnidbDumpMeta, AnidbTitle, TitleType},
 };
 use flate2::read::GzDecoder;
-use leptos::{
-    logging::log,
-    prelude::*
-};
-use leptos_axum::{
-    generate_route_list,
-    LeptosRoutes};
-use sea_orm::{
-    prelude::*,
-    ConnectOptions,
-    Database,
-    Set
-};
+use leptos::{logging::log, prelude::*};
+use leptos_axum::{generate_route_list, LeptosRoutes};
+use sea_orm::{prelude::*, ConnectOptions, Database, Set};
 use std::io::Read;
 use std::time::Duration;
 
@@ -38,13 +23,17 @@ async fn main() {
     let db_url = match std::env::var("DATABASE_URL") {
         Ok(val) => val,
         Err(e) => {
-            panic!("DATABASE_URL must be set in .env file or environment: {}", e);
+            panic!(
+                "DATABASE_URL must be set in .env file or environment: {}",
+                e
+            );
         }
     };
 
     log!("Connecting to database: {}", db_url);
     let mut db_opt = ConnectOptions::new(&db_url);
-    db_opt.max_connections(10)
+    db_opt
+        .max_connections(10)
         .min_connections(1)
         .connect_timeout(Duration::from_secs(8))
         .idle_timeout(Duration::from_secs(300))
@@ -110,20 +99,8 @@ async fn main() {
 /// Check if we should fetch a fresh AniDB dump based on the last fetch time.
 /// Returns true if we should fetch, false if we should skip.
 fn should_fetch_dump(meta: Option<&anidb_dump_meta::Model>) -> bool {
-    match meta {
-        Some(m) => {
-            if let Some(last_fetched) = m.last_fetched {
-                let now = Local::now().naive_local();
-                let duration_since = now - last_fetched;
-                if duration_since.num_hours() >= 24 {
-                    true
-                } else {
-                    false
-                }
-            } else {
-                true
-            }
-        }
+    match meta.and_then(|m| m.last_fetched) {
+        Some(last_fetched) => (Local::now().naive_local() - last_fetched).num_hours() >= 24,
         None => true,
     }
 }
@@ -132,8 +109,6 @@ fn should_fetch_dump(meta: Option<&anidb_dump_meta::Model>) -> bool {
 /// Downloads and parses the gzipped dump file if more than 24 hours have passed.
 /// This will be called at server startup.
 /// We are using Box<dyn Error> for simplicity in error handling since the function can fail in multiple ways.
-///
-/// TODO: Create a proper error enum for better error handling.
 async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::error::Error>> {
     log!("Checking AniDB titles dump...");
     let existing_meta = AnidbDumpMeta::find()
@@ -172,10 +147,9 @@ async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::e
     decoder.read_to_string(&mut content)?;
     log!("Decompressed dump size: {} bytes", content.len());
 
-    log!("Parsing dump...\nThis may take a few minutes...");
-    let mut entry_count = 0;
+    log!("Parsing dump...");
     let mut dump_created: Option<String> = None;
-    AnidbTitle::delete_many().exec(db).await?; // Clear existing titles, we'll re-import
+    let mut titles: Vec<anidb_title::ActiveModel> = Vec::new();
 
     for line in content.lines() {
         // Skip comments, but capture the "created" timestamp
@@ -220,20 +194,37 @@ async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::e
             title: Set(title),
         };
 
-        AnidbTitle::insert(new_title).exec(db).await?;
-        entry_count += 1;
+        titles.push(new_title);
     }
-    log!("Dump parsing complete. Imported {} titles from AniDB dump", entry_count);
+    log!("Parsed {} titles from dump", titles.len());
+
+    // Clear existing titles only once we've successfully parsed the new ones.
+    AnidbTitle::delete_many().exec(db).await?;
+
+    // Insert the parsed titles. The old code ran one INSERT per row, so importing
+    // ~97k titles took minutes on startup. Batching with `insert_many` cuts that to
+    // seconds — but SQLite limits bind parameters per statement, so the rows go in
+    // bounded chunks. At 5 columns/row, 1000 rows = 5000 params, well under the limit.
+    const INSERT_CHUNK: usize = 1000;
+    let entry_count = titles.len() as i32;
+    for chunk in titles.chunks(INSERT_CHUNK) {
+        AnidbTitle::insert_many(chunk.to_vec()).exec(db).await?;
+    }
+
+    log!(
+        "Dump parsing complete. Imported {} titles from AniDB dump",
+        entry_count
+    );
 
     let now = Local::now().naive_local();
     match existing_meta {
         Some(existing) => {
             log!(
-            "Updating AniDB dump meta: last_fetched={:?}, dump_created={:?}, entry_count={}",
-            &now,
-            &dump_created,
-            entry_count
-        );
+                "Updating AniDB dump meta: last_fetched={:?}, dump_created={:?}, entry_count={}",
+                &now,
+                &dump_created,
+                entry_count
+            );
             let mut updated: anidb_dump_meta::ActiveModel = existing.into();
             updated.last_fetched = Set(Some(now));
             updated.dump_created = Set(dump_created.clone());

@@ -18,6 +18,17 @@ pub struct TitleEntry {
     pub language: String,
 }
 
+impl From<anidb_title::Model> for TitleEntry {
+    fn from(t: anidb_title::Model) -> Self {
+        TitleEntry {
+            anime_id: t.anime_id,
+            title: t.title,
+            title_type: t.title_type,
+            language: t.language,
+        }
+    }
+}
+
 impl AniDBStore {
     /// Create a new AniDBStore with the given database connection.
     pub fn new(db: DatabaseConnection) -> Self {
@@ -26,40 +37,26 @@ impl AniDBStore {
 
     /// Fetch all titles from the anidb_titles table.
     pub async fn get_all_titles(&self) -> Result<Vec<TitleEntry>, DbErr> {
-        let titles = anidb_title::Entity::find()
+        Ok(anidb_title::Entity::find()
             .all(&self.db)
-            .await?;
-
-        Ok(titles
+            .await?
             .into_iter()
-            .map(|t| TitleEntry {
-                anime_id: t.anime_id,
-                title: t.title,
-                title_type: t.title_type,
-                language: t.language,
-            })
+            .map(TitleEntry::from)
             .collect())
     }
 
     /// Fetch English and romanized Japanese titles (lang: "en", "x-jat").
     pub async fn get_english_titles(&self) -> Result<Vec<TitleEntry>, DbErr> {
-        let titles = anidb_title::Entity::find()
+        Ok(anidb_title::Entity::find()
             .filter(
                 Condition::any()
                     .add(anidb_title::Column::Language.eq("en"))
-                    .add(anidb_title::Column::Language.eq("x-jat"))
+                    .add(anidb_title::Column::Language.eq("x-jat")),
             )
             .all(&self.db)
-            .await?;
-
-        Ok(titles
+            .await?
             .into_iter()
-            .map(|t| TitleEntry {
-                anime_id: t.anime_id,
-                title: t.title,
-                title_type: t.title_type,
-                language: t.language,
-            })
+            .map(TitleEntry::from)
             .collect())
     }
 
@@ -70,9 +67,7 @@ impl AniDBStore {
 
         // Use raw SQL with LOWER() for SQLite compatibility
         let result = anidb_title::Entity::find()
-            .filter(
-                Expr::cust("LOWER(title)").eq(&normalized_title)
-            )
+            .filter(Expr::cust("LOWER(title)").eq(&normalized_title))
             .one(&self.db)
             .await?;
 

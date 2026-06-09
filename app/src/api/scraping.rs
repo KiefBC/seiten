@@ -1,29 +1,17 @@
-#![allow(unused_imports)]
+// Every item in this module is server-only, so all imports are gated on `ssr`.
+#![cfg(feature = "ssr")]
 
-#[cfg(feature = "ssr")]
-use entity::prelude::AnidbDumpMeta;
-use leptos::prelude::*;
 use leptos::logging::log;
-
-use quick_xml::Reader;
-#[cfg(feature = "ssr")]
+use leptos::prelude::*;
 use serde::Deserialize;
-
-#[cfg(feature = "ssr")]
-use crate::{AppState, SeriesData, AniDBSeriesData, AniDBEpisodeData};
-
-use crate::api::episodes::parse_episodes_from_html;
-
-#[cfg(feature = "ssr")]
-use crate::api::fuzzy_match::{smart_fuzzy_match, FuzzyMatchConfig};
-
 use uuid::Uuid;
 
-#[cfg(feature = "ssr")]
 use ::entity::episode;
-
-#[cfg(feature = "ssr")]
 use sea_orm::ActiveValue::Set;
+
+use crate::api::episodes::parse_episodes_from_html;
+use crate::api::fuzzy_match::smart_fuzzy_match;
+use crate::{AniDBEpisodeData, AniDBSeriesData, AppState, SeriesData};
 
 /// Root anime element from AniDB HTTP API response
 #[cfg(feature = "ssr")]
@@ -155,15 +143,7 @@ pub fn parse_anidb_xml(xml: &str) -> Result<AniDBSeriesData, ServerFnError> {
         }
     }
 
-    let anime: AnimeXML = match quick_xml::de::from_str(xml) {
-        Ok(anime) => anime,
-        Err(e) => {
-            return Err(ServerFnError::ServerError(format!(
-                "Failed to parse AniDB XML: {}",
-                e
-            )));
-        }
-    };
+    let anime: AnimeXML = quick_xml::de::from_str(xml)?;
 
     let (title_main, title_ja, title_en) = extract_titles(&anime.titles);
 
@@ -238,15 +218,7 @@ fn extract_titles(titles_opt: &Option<TitlesXML>) -> (String, Option<String>, Op
 fn parse_episode_xml(ep: EpisodeXML) -> Result<AniDBEpisodeData, ServerFnError> {
     use chrono::NaiveDate;
 
-    let update_date = match NaiveDate::parse_from_str(&ep.update, "%Y-%m-%d") {
-        Ok(d) => d,
-        Err(e) => {
-            return Err(ServerFnError::ServerError(format!(
-                "Failed to parse episode update date: {}",
-                e
-            )));
-        }
-    };
+    let update_date = NaiveDate::parse_from_str(&ep.update, "%Y-%m-%d")?;
 
     let episode_num: i32 = ep.epno.value.trim().parse().unwrap_or(0);
 
@@ -279,8 +251,6 @@ fn parse_episode_xml(ep: EpisodeXML) -> Result<AniDBEpisodeData, ServerFnError> 
         ep.epno.epno_type,
         ep.length,
         airdate,
-        None, // rating
-        None, // votes
         title_ja.as_deref(),
         title_en.as_deref(),
         ep.summary.as_deref(),
@@ -291,25 +261,8 @@ fn parse_episode_xml(ep: EpisodeXML) -> Result<AniDBEpisodeData, ServerFnError> 
 /// Fetches anime data from AniDB HTTP API.
 #[cfg(feature = "ssr")]
 pub async fn parse_anidb_series(aid: &str) -> Result<String, ServerFnError> {
-    let client_id = match std::env::var("ANIDB_CLIENT_ID") {
-        Ok(val) => val,
-        Err(_) => {
-            log!("ANIDB_CLIENT_ID environment variable not set");
-            return Err(ServerFnError::ServerError(
-                "ANIDB_CLIENT_ID not set".to_string(),
-            ));
-        }
-    };
-
-    let client_version = match std::env::var("ANIDB_CLIENT_VERSION") {
-        Ok(val) => val,
-        Err(_) => {
-            log!("ANIDB_CLIENT_VERSION environment variable not set");
-            return Err(ServerFnError::ServerError(
-                "ANIDB_CLIENT_VERSION not set".to_string(),
-            ));
-        }
-    };
+    let client_id = std::env::var("ANIDB_CLIENT_ID")?;
+    let client_version = std::env::var("ANIDB_CLIENT_VERSION")?;
 
     let url = format!(
         "http://api.anidb.net:9001/httpapi?client={}&clientver={}&protover=1&request=anime&aid={}",
@@ -318,27 +271,7 @@ pub async fn parse_anidb_series(aid: &str) -> Result<String, ServerFnError> {
     log!("Fetching AniDB data from: {}...", url);
 
     let state = expect_context::<AppState>();
-    let response = match state.http.get(&url).send().await {
-        Ok(resp) => resp,
-        Err(e) => {
-            log!("HTTP request to AniDB API failed: {}", e);
-            return Err(ServerFnError::ServerError(format!(
-                "HTTP request failed: {}",
-                e
-            )));
-        }
-    };
-
-    let xml = match response.text().await {
-        Ok(text) => text,
-        Err(e) => {
-            log!("Failed to read AniDB response: {}", e);
-            return Err(ServerFnError::ServerError(format!(
-                "Failed to read response: {}",
-                e
-            )));
-        }
-    };
+    let xml = state.http.get(&url).send().await?.text().await?;
 
     log!("Received AniDB XML: {} bytes", xml.len());
     Ok(xml)
@@ -348,23 +281,14 @@ pub async fn parse_anidb_series(aid: &str) -> Result<String, ServerFnError> {
 #[cfg(feature = "ssr")]
 pub async fn parse_response(url: &str) -> Result<String, ServerFnError> {
     if url.trim().is_empty() {
-        log!("Cannot send request: URL is empty");
-        return Err(ServerFnError::ServerError(
-            "URL cannot be empty".to_string(),
-        ));
+        return Err(ServerFnError::ServerError("URL cannot be empty".to_string()));
     }
 
     let app_state = expect_context::<AppState>();
 
-    let response = match app_state.http.get(*&url).send().await {
-        Ok(resp) => resp,
-        Err(e) => {
-            return Err(ServerFnError::ServerError(format!("HTTP request failed: {}", e)));
-        }
-    };
+    let response = app_state.http.get(url).send().await?;
 
     if !response.status().is_success() {
-        log!("HTTP request failed with status: {}", response.status());
         return Err(ServerFnError::ServerError(format!(
             "HTTP request returned status: {}",
             response.status()
@@ -372,32 +296,20 @@ pub async fn parse_response(url: &str) -> Result<String, ServerFnError> {
     }
 
     log!("HTTP request successful, reading response body...");
-    let body = match response.text().await {
-        Ok(text) => text,
-        Err(e) => {
-            return Err(ServerFnError::ServerError(e.to_string()));
-        }
-    };
-
-    Ok(body)
+    Ok(response.text().await?)
 }
 
 /// Parses the given URL to extract the series slug.
 #[cfg(feature = "ssr")]
-pub async fn parse_url(url: &String) -> Result<String, ServerFnError> {
+pub fn parse_url(url: &str) -> Result<String, ServerFnError> {
     use url::Url;
 
-    let parsed_url = match Url::parse(&url) {
-        Ok(u) => u,
-        Err(e) => {
-            return Err(ServerFnError::ServerError(format!("Invalid URL: {}", e)));
-        }
-    };
+    let parsed_url = Url::parse(url)?;
 
     let slug = parsed_url
         .path_segments()
         .and_then(|mut segments| segments.next_back()) // Get the last segment of the path e.g. "naruto-shippuden"
-        .unwrap_or("unknown-series")// This should help avoid panics, but ideally we should handle this case better.
+        .unwrap_or("unknown-series") // This should help avoid panics, but ideally we should handle this case better.
         .to_string();
 
     Ok(slug)
@@ -416,12 +328,12 @@ pub async fn orchestrate_scrape(url: &str) -> Result<SeriesData, ServerFnError> 
     let state = expect_context::<AppState>();
 
     log!("Parsing URL: {}...", url);
-    let slug = parse_url(&url.to_string()).await?;
+    let slug = parse_url(url)?;
     let series_title = slug.replace("-", " ").to_uppercase();
     log!("Parsed URL successfully: {:?}", slug);
 
     log!("Sending a GET request to fetch the page content...");
-    let body = parse_response(&url.to_string()).await?;
+    let body = parse_response(url).await?;
     log!("Response received, body length: {} bytes", body.len());
 
     let ep_series_data = parse_episodes_from_html(&body);
@@ -429,64 +341,54 @@ pub async fn orchestrate_scrape(url: &str) -> Result<SeriesData, ServerFnError> 
     let series_data = SeriesData::new(&slug, &series_title, &ep_series_data);
 
     log!("Attempting to fuzzy match series title against AniDB titles...");
-    let anidb_id = {
-        let config = FuzzyMatchConfig::default();
-        match smart_fuzzy_match(&series_title, &state.anidb_store, &config).await {
-            Some(result) => {
-                log!(
-                    "Found fuzzy match: '{}' -> '{}' (anime_id={}, score={:.3})",
-                    series_title,
-                    result.matched_title,
-                    result.anime_id,
-                    result.score
-                );
-                Some(result.anime_id)
-            }
-            None => {
-                log!("No fuzzy match found for '{}', proceeding without AniDB ID", series_title);
-                None
-            }
+    let anidb_id = match smart_fuzzy_match(&series_title, &state.anidb_store).await {
+        Some(result) => {
+            log!(
+                "Found fuzzy match: '{}' -> '{}' (anime_id={}, score={:.3})",
+                series_title,
+                result.matched_title,
+                result.anime_id,
+                result.score
+            );
+            Some(result.anime_id)
+        }
+        None => {
+            log!("No fuzzy match found for '{}', proceeding without AniDB ID", series_title);
+            None
         }
     };
 
     log!("Finding or creating series '{}' with anidb_id={:?}...", slug, anidb_id);
-    let series_uuid = match state.series_store.find_or_create(&slug, &series_title, anidb_id).await {
-        Ok(model) => {
-            log!("Series ready: {} (id={})", slug, model.id);
-            model.id
-        }
-        Err(e) => {
-            log!("Failed to find or create series: {:?}", e);
-            return Err(ServerFnError::ServerError(format!("Failed to find or create series: {}", e)));
-        }
-    };
+    let series = state
+        .series_store
+        .find_or_create(&slug, &series_title, anidb_id)
+        .await?;
+    let series_uuid = series.id;
+    log!("Series ready: {} (id={})", slug, series_uuid);
 
-    match state.episode_store.create_many(
-        ep_series_data
-            .into_iter()
-            .map(|ep| episode::ActiveModel {
-                id: Set(Uuid::new_v4()),
-                show_id: Set(series_uuid),
-                episode_num: Set(ep.ep_number),
-                episode_type: Set(ep.episode_type.into()),
-                title: Set(Some(ep.eng_title)),
-                anidb_id: Set(None),
-                title_ja: Set(None),
-                airdate: Set(None),
-                length: Set(None),
-                summary: Set(None),
-                crunchyroll_id: Set(None),
-            })
-            .collect(),
-    ).await {
-        Ok((created, skipped)) => {
-            log!("Episode bulk creation complete for series '{}': {} created, {} skipped (duplicates)", slug, created, skipped);
-        }
-        Err(e) => {
-            log!("Failed to create episodes: {:?}", e);
-            return Err(ServerFnError::ServerError(format!("Failed to create episodes: {}", e)));
-        }
-    }
+    let models = ep_series_data
+        .into_iter()
+        .map(|ep| episode::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            show_id: Set(series_uuid),
+            episode_num: Set(ep.ep_number),
+            episode_type: Set(ep.episode_type.into()),
+            title: Set(Some(ep.eng_title)),
+            anidb_id: Set(None),
+            title_ja: Set(None),
+            airdate: Set(None),
+            length: Set(None),
+            summary: Set(None),
+            crunchyroll_id: Set(None),
+        })
+        .collect();
+    let (created, skipped) = state.episode_store.create_many(models).await?;
+    log!(
+        "Episode bulk creation complete for series '{}': {} created, {} skipped (duplicates)",
+        slug,
+        created,
+        skipped
+    );
 
     if anidb_id.is_some() {
         log!("Auto-enriching series '{}' with AniDB metadata...", slug);
@@ -546,27 +448,15 @@ pub async fn orchestrate_anidb_scrape(anidb_id: &str) -> Result<AniDBSeriesData,
 /// Fetches data from AniDB API and updates the database records.
 #[cfg(feature = "ssr")]
 pub async fn enrich_series_with_anidb(series_id: Uuid) -> Result<(u64, u64), ServerFnError> {
-    if series_id.is_nil() {
-        return Err(ServerFnError::ServerError(
-            "Series ID cannot be nil UUID".to_string(),
-        ));
-    }
-
     let state = expect_context::<AppState>();
 
-    let series = match state.series_store.find_by_id(series_id).await {
-        Ok(Some(s)) => s,
-        Ok(None) => {
+    let series = match state.series_store.find_by_id(series_id).await? {
+        Some(s) => s,
+        None => {
             return Err(ServerFnError::ServerError(format!(
                 "Series not found: {}",
                 series_id
-            )));
-        }
-        Err(e) => {
-            return Err(ServerFnError::ServerError(format!(
-                "Failed to fetch series: {}",
-                e
-            )));
+            )))
         }
     };
 
@@ -576,7 +466,7 @@ pub async fn enrich_series_with_anidb(series_id: Uuid) -> Result<(u64, u64), Ser
             return Err(ServerFnError::ServerError(format!(
                 "Series '{}' has no AniDB ID - cannot enrich",
                 series.slug
-            )));
+            )))
         }
     };
 
@@ -589,36 +479,21 @@ pub async fn enrich_series_with_anidb(series_id: Uuid) -> Result<(u64, u64), Ser
 
     let anidb_data = orchestrate_anidb_scrape(&anidb_id.to_string()).await?;
 
-    match state.series_store.enrich_with_anidb(series_id, &anidb_data).await {
-        Ok(updated_series) => {
-            log!(
-                "Series '{}' enriched: type={:?}, episode_count={:?}",
-                updated_series.slug,
-                updated_series.anime_type,
-                updated_series.episode_count
-            );
-        }
-        Err(e) => {
-            return Err(ServerFnError::ServerError(format!(
-                "Failed to enrich series: {}",
-                e
-            )));
-        }
-    }
+    let updated_series = state
+        .series_store
+        .enrich_with_anidb(series_id, &anidb_data)
+        .await?;
+    log!(
+        "Series '{}' enriched: type={:?}, episode_count={:?}",
+        updated_series.slug,
+        updated_series.anime_type,
+        updated_series.episode_count
+    );
 
-    let (updated, unmatched) = match state
+    let (updated, unmatched) = state
         .episode_store
         .enrich_with_anidb(series_id, &anidb_data.episodes)
-        .await
-    {
-        Ok(counts) => counts,
-        Err(e) => {
-            return Err(ServerFnError::ServerError(format!(
-                "Failed to enrich episodes: {}",
-                e
-            )));
-        }
-    };
+        .await?;
 
     log!(
         "Episode enrichment complete for '{}': {} updated, {} unmatched",

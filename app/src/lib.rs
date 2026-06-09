@@ -116,22 +116,6 @@ pub async fn scrape_anidb_series(anidb_id: String) -> Result<AniDBSeriesData, Se
     orchestrate_anidb_scrape(&anidb_id).await
 }
 
-/// Enriches a series and its episodes with metadata from AniDB.
-#[server]
-pub async fn enrich_with_anidb(series_id: String) -> Result<(u64, u64), ServerFnError> {
-    use crate::api::scraping::enrich_series_with_anidb;
-    use uuid::Uuid;
-
-    let uuid = match Uuid::parse_str(&series_id) {
-        Ok(u) => u,
-        Err(e) => {
-            return Err(ServerFnError::ServerError(format!("Invalid UUID: {}", e)));
-        }
-    };
-
-    enrich_series_with_anidb(uuid).await
-}
-
 /// Toast notification data
 #[derive(Clone)]
 struct Toast {

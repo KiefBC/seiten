@@ -15,29 +15,10 @@ pub struct FuzzyMatchResult {
     pub language: String,
 }
 
-/// Configuration for fuzzy matching.
-#[derive(Debug, Clone)]
-pub struct FuzzyMatchConfig {
-    /// Minimum score threshold for a match to be considered valid.
-    /// Default: 0.75 (75% similarity)
-    pub threshold: f32,
-    /// Number of top matches to consider.
-    /// Default: 5
-    pub top_n: usize,
-    /// Whether to prioritize official titles over synonyms/short titles.
-    /// Default: true
-    pub prioritize_official: bool,
-}
-
-impl Default for FuzzyMatchConfig {
-    fn default() -> Self {
-        Self {
-            threshold: 0.75,
-            top_n: 5,
-            prioritize_official: true,
-        }
-    }
-}
+/// Minimum score threshold for a match to be considered valid (75% similarity).
+const THRESHOLD: f32 = 0.75;
+/// Number of top fuzzy matches to consider.
+const TOP_N: usize = 5;
 
 /// Normalize a title for fuzzy matching.
 pub fn normalize_title(title: &str) -> String {
@@ -99,11 +80,7 @@ fn title_type_boost(title_type: &TitleType) -> f32 {
 
 /// Perform fuzzy matching against a list of titles.
 /// Returns the best match above the threshold, or None if no match found.
-pub fn fuzzy_match_title(
-    query: &str,
-    titles: &[TitleEntry],
-    config: &FuzzyMatchConfig,
-) -> Option<FuzzyMatchResult> {
+pub fn fuzzy_match_title(query: &str, titles: &[TitleEntry]) -> Option<FuzzyMatchResult> {
     if titles.is_empty() {
         return None;
     }
@@ -112,20 +89,14 @@ pub fn fuzzy_match_title(
     log!("Normalized query: '{}' -> '{}'", query, normalized_query);
 
     let title_strings: Vec<&str> = titles.iter().map(|t| t.title.as_str()).collect();
-    let matches = fuzzy_search_best_n(&normalized_query, &title_strings, config.top_n);
+    let matches = fuzzy_search_best_n(&normalized_query, &title_strings, TOP_N);
 
     let mut best_match: Option<FuzzyMatchResult> = None;
     let mut best_adjusted_score: f32 = 0.0;
 
     for (title_str, score) in matches {
         if let Some(entry) = titles.iter().find(|t| t.title.as_str() == title_str) {
-            let boost = if config.prioritize_official {
-                title_type_boost(&entry.title_type)
-            } else {
-                0.0
-            };
-
-            let adjusted_score = (score as f32 + boost).min(1.0);
+            let adjusted_score = (score + title_type_boost(&entry.title_type)).min(1.0);
 
             log!(
                 "  Match: '{}' (anime_id={}, score={:.3}, adjusted={:.3}, type={:?})",
@@ -136,7 +107,7 @@ pub fn fuzzy_match_title(
                 entry.title_type
             );
 
-            if adjusted_score >= config.threshold && adjusted_score > best_adjusted_score {
+            if adjusted_score >= THRESHOLD && adjusted_score > best_adjusted_score {
                 best_adjusted_score = adjusted_score;
                 best_match = Some(FuzzyMatchResult {
                     anime_id: entry.anime_id,
@@ -160,11 +131,7 @@ pub fn fuzzy_match_title(
 /// 3. Finally, try fuzzy match against all titles (fallback)
 ///
 /// This approach optimizes performance by reducing the search space in common cases.
-pub async fn smart_fuzzy_match(
-    query: &str,
-    store: &AniDBStore,
-    config: &FuzzyMatchConfig,
-) -> Option<FuzzyMatchResult> {
+pub async fn smart_fuzzy_match(query: &str, store: &AniDBStore) -> Option<FuzzyMatchResult> {
     log!("Fuzzy matching: '{}'", query);
 
     // Pass 1: Exact match (case-insensitive)
@@ -193,7 +160,7 @@ pub async fn smart_fuzzy_match(
     match store.get_english_titles().await {
         Ok(english_titles) => {
             log!("Loaded {} English titles for fuzzy matching", english_titles.len());
-            if let Some(result) = fuzzy_match_title(query, &english_titles, config) {
+            if let Some(result) = fuzzy_match_title(query, &english_titles) {
                 log!(
                     "Found fuzzy match in English titles: '{}' (anime_id={}, score={:.3})",
                     result.matched_title,
@@ -214,7 +181,7 @@ pub async fn smart_fuzzy_match(
     match store.get_all_titles().await {
         Ok(all_titles) => {
             log!("Loaded {} total titles for fuzzy matching", all_titles.len());
-            if let Some(result) = fuzzy_match_title(query, &all_titles, config) {
+            if let Some(result) = fuzzy_match_title(query, &all_titles) {
                 log!(
                     "Found fuzzy match in all titles: '{}' (anime_id={}, score={:.3})",
                     result.matched_title,

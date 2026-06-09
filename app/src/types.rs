@@ -138,8 +138,6 @@ pub struct AniDBEpisodeData {
     pub epno_type: i32,
     pub length: Option<i32>,
     pub airdate: Option<NaiveDate>,
-    pub rating: Option<f64>,
-    pub votes: Option<i32>,
     pub title_ja: Option<String>,
     pub title_en: Option<String>,
     pub summary: Option<String>,
@@ -154,8 +152,6 @@ impl AniDBEpisodeData {
         epno_type: i32,
         length: Option<i32>,
         airdate: Option<NaiveDate>,
-        rating: Option<f64>,
-        votes: Option<i32>,
         title_ja: Option<&str>,
         title_en: Option<&str>,
         summary: Option<&str>,
@@ -168,34 +164,10 @@ impl AniDBEpisodeData {
             epno_type,
             length,
             airdate,
-            rating,
-            votes,
             title_ja: title_ja.map(|s| s.to_string()),
             title_en: title_en.map(|s| s.to_string()),
             summary: summary.map(|s| s.to_string()),
             crunchyroll_id: crunchyroll_id.map(|s| s.to_string()),
-        }
-    }
-}
-
-/// Represents an entry from the AniDB Dump File
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AniDBDump {
-    pub id: i32,
-    pub series_type: i32,
-    pub lang: String,
-    pub title: String,
-    pub hash: Option<String>,
-}
-
-impl AniDBDump {
-    pub fn new(id: i32, series_type: i32, lang: &str, title: &str, hash: &str) -> Self {
-        AniDBDump {
-            id,
-            series_type,
-            lang: lang.to_string(),
-            title: title.to_string(),
-            hash: Some(hash.to_string()),
         }
     }
 }
