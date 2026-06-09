@@ -1,14 +1,19 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+
+/* don't scan the vendored plugin bundle for class names */
+@source not "./daisyui{,*}.mjs";
+
+/* scan Rust source files for Tailwind/daisyUI class names */
+@source "../app";
+@source "../frontend";
+@source "../server";
+
+@plugin "./daisyui.mjs" {
+  themes: synthwave --default;
+}
 
 @layer components {
-  .test-btn {
-    @apply px-4 py-2 bg-blue-500 text-white rounded;
-  }
+  .test-btn { @apply px-4 py-2 bg-blue-500 text-white rounded; }
 }
 
-/* Your custom styles here */
-body {
-  font-family: sans-serif;
-}
+body { font-family: sans-serif; }
