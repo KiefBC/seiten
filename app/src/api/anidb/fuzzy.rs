@@ -1,7 +1,8 @@
 use leptos::logging::log;
 use rust_fuzzy_search::fuzzy_search_best_n;
+use sea_orm::DatabaseConnection;
 
-use crate::store::{AniDBStore, TitleEntry};
+use super::TitleEntry;
 use ::entity::anidb_title::TitleType;
 
 /// Result of a fuzzy match operation.
@@ -131,12 +132,12 @@ pub fn fuzzy_match_title(query: &str, titles: &[TitleEntry]) -> Option<FuzzyMatc
 /// 3. Finally, try fuzzy match against all titles (fallback)
 ///
 /// This approach optimizes performance by reducing the search space in common cases.
-pub async fn smart_fuzzy_match(query: &str, store: &AniDBStore) -> Option<FuzzyMatchResult> {
+pub async fn smart_fuzzy_match(query: &str, db: &DatabaseConnection) -> Option<FuzzyMatchResult> {
     log!("Fuzzy matching: '{}'", query);
 
     // Pass 1: Exact match (case-insensitive)
     log!("Pass 1: Trying exact match...");
-    match store.find_anime_id_by_exact_title(query).await {
+    match super::find_anime_id_by_exact_title(db, query).await {
         Ok(Some(anime_id)) => {
             log!("Found exact match: anime_id={}", anime_id);
             return Some(FuzzyMatchResult {
@@ -157,9 +158,12 @@ pub async fn smart_fuzzy_match(query: &str, store: &AniDBStore) -> Option<FuzzyM
 
     // Pass 2: Fuzzy match against English titles only
     log!("Pass 2: Trying fuzzy match against English titles...");
-    match store.get_english_titles().await {
+    match super::get_english_titles(db).await {
         Ok(english_titles) => {
-            log!("Loaded {} English titles for fuzzy matching", english_titles.len());
+            log!(
+                "Loaded {} English titles for fuzzy matching",
+                english_titles.len()
+            );
             if let Some(result) = fuzzy_match_title(query, &english_titles) {
                 log!(
                     "Found fuzzy match in English titles: '{}' (anime_id={}, score={:.3})",
@@ -178,7 +182,7 @@ pub async fn smart_fuzzy_match(query: &str, store: &AniDBStore) -> Option<FuzzyM
 
     // Pass 3: Fuzzy match against all titles
     log!("Pass 3: Trying fuzzy match against all titles...");
-    match store.get_all_titles().await {
+    match super::get_all_titles(db).await {
         Ok(all_titles) => {
             log!("Loaded {} total titles for fuzzy matching", all_titles.len());
             if let Some(result) = fuzzy_match_title(query, &all_titles) {

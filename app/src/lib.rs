@@ -12,11 +12,6 @@ pub use types::*;
 pub mod api;
 
 #[cfg(feature = "ssr")]
-pub mod store;
-#[cfg(feature = "ssr")]
-use store::{AniDBStore, EpisodeStore, SeriesStore};
-
-#[cfg(feature = "ssr")]
 use axum::extract::FromRef;
 use leptos::logging::log;
 #[cfg(feature = "ssr")]
@@ -33,9 +28,6 @@ pub struct AppState {
     /// This is a db pool conn not a single conn
     pub db: DatabaseConnection,
     pub http: Client,
-    pub series_store: SeriesStore,
-    pub episode_store: EpisodeStore,
-    pub anidb_store: AniDBStore,
 }
 
 #[cfg(feature = "ssr")]
@@ -46,17 +38,10 @@ impl AppState {
             .build()
             .expect("Failed to build HTTP client");
 
-        let series_store = SeriesStore::new(db.clone());
-        let episode_store = EpisodeStore::new(db.clone());
-        let anidb_store = AniDBStore::new(db.clone());
-
         Self {
             leptos_options,
             db,
             http,
-            series_store,
-            episode_store,
-            anidb_store,
         }
     }
 }
@@ -105,15 +90,62 @@ pub fn App() -> impl IntoView {
 /// Specifically designed to work with animefillerlist.com series pages.
 #[server]
 pub async fn scrape_anime_series(url: String) -> Result<SeriesData, ServerFnError> {
-    use crate::api::scraping::orchestrate_scrape;
-    orchestrate_scrape(&url).await
-}
+    use crate::api::{anidb, animefillerlist};
 
-/// Scrapes AniDB series data given an AniDB anime ID.
-#[server]
-pub async fn scrape_anidb_series(anidb_id: String) -> Result<AniDBSeriesData, ServerFnError> {
-    use crate::api::scraping::orchestrate_anidb_scrape;
-    orchestrate_anidb_scrape(&anidb_id).await
+    let data = animefillerlist::scrape_series(&url).await?;
+
+    let state = expect_context::<AppState>();
+    // A failed match is not an error — store the series without an AniDB id.
+    let anidb_id = match anidb::fuzzy::smart_fuzzy_match(&data.title, &state.db).await {
+        Some(result) => {
+            log!(
+                "Found fuzzy match: '{}' -> '{}' (anime_id={}, score={:.3})",
+                data.title,
+                result.matched_title,
+                result.anime_id,
+                result.score
+            );
+            Some(result.anime_id)
+        }
+        None => {
+            log!(
+                "No fuzzy match found for '{}', proceeding without AniDB ID",
+                data.title
+            );
+            None
+        }
+    };
+
+    let (series_uuid, _created, _skipped) =
+        animefillerlist::store_series(&data, anidb_id).await?;
+
+    // Enrichment failure is non-fatal: the basic episode data is already saved.
+    if anidb_id.is_some() {
+        match anidb::enrich_series_with_anidb(series_uuid).await {
+            Ok((updated, unmatched)) => {
+                log!(
+                    "Auto-enrichment complete for '{}': {} episodes updated, {} unmatched",
+                    data.slug,
+                    updated,
+                    unmatched
+                );
+            }
+            Err(e) => {
+                log!(
+                    "WARNING: Auto-enrichment failed for '{}': {:?}. Basic data was saved.",
+                    data.slug,
+                    e
+                );
+            }
+        }
+    } else {
+        log!(
+            "No AniDB ID found for '{}' - skipping auto-enrichment. Manual enrichment may be needed.",
+            data.slug
+        );
+    }
+
+    Ok(data)
 }
 
 /// Toast notification data
@@ -167,28 +199,6 @@ fn HomePage() -> impl IntoView {
         });
     };
 
-    let on_anidb_scrape = move |_| {
-        log!("Scrape clicked with value: {}", input_value.get());
-
-        let aid = "239".to_string();
-        spawn_local(async move {
-            log!("Scraping: {}", aid);
-
-            match scrape_anidb_series(aid).await {
-                Ok(data) => {
-                    log!(
-                        "Scraped successfully: {} Episodes!",
-                        data.episodes.len()
-                    );
-                    // scraped_data.set(Some(data));
-                }
-                Err(e) => {
-                    log!("Scrape failed: {:?}", e)
-                }
-            }
-        });
-    };
-
     let on_count_click = move |_| *count.write() += 1;
 
     view! {
@@ -216,9 +226,6 @@ fn HomePage() -> impl IntoView {
                             <div class="card-actions justify-end mt-6 gap-3">
                                 <button class="btn btn-primary" on:click=on_scrape>
                                     "Scrape"
-                                </button>
-                            <button class="btn btn-info" on:click=on_anidb_scrape>
-                                    "AniDB Scrape"
                                 </button>
                             </div>
                         </div>
