@@ -48,6 +48,7 @@ pub enum EpisodeType {
     Filler,
     Mixed,
     AnimeCanon,
+    Unknown,
 }
 
 #[cfg(feature = "ssr")]
@@ -58,6 +59,7 @@ impl From<EpisodeType> for ::entity::episode::EpisodeType {
             EpisodeType::Filler => ::entity::episode::EpisodeType::Filler,
             EpisodeType::Mixed => ::entity::episode::EpisodeType::MixedCanon,
             EpisodeType::AnimeCanon => ::entity::episode::EpisodeType::AnimeCanon,
+            _ => ::entity::episode::EpisodeType::Unknown,
         }
     }
 }
@@ -124,7 +126,7 @@ impl AniDBSeriesData {
             title_ja: title_ja.map(|s| s.to_string()),
             title_en: title_en.map(|s| s.to_string()),
             description: description.map(|s| s.to_string()),
-            url: url.map(|s| s.to_string())
+            url: url.map(|s| s.to_string()),
         }
     }
 }

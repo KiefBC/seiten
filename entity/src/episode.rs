@@ -13,6 +13,8 @@ pub enum EpisodeType {
     Filler,
     #[sea_orm(string_value = "anime_canon")]
     AnimeCanon,
+    #[sea_orm(string_value = "unknown")]
+    Unknown,
 }
 
 #[sea_orm::model]
@@ -38,3 +40,4 @@ pub struct Model {
 }
 
 impl ActiveModelBehavior for ActiveModel {}
+

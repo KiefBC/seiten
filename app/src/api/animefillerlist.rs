@@ -1,6 +1,3 @@
-//! AnimeFillerList integration: fetch a series page, parse the episode
-//! table, and persist the resulting series and episodes.
-
 use std::collections::HashSet;
 
 use chrono::NaiveDate;
@@ -8,9 +5,7 @@ use leptos::logging::log;
 use leptos::prelude::*;
 use scraper::{Html, Selector};
 use sea_orm::ActiveValue::Set;
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter,
-};
+use sea_orm::{ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter};
 use uuid::Uuid;
 
 use ::entity::{episode, prelude::*, series};
@@ -159,11 +154,11 @@ fn parse_episodes_from_html(body: &str) -> Vec<EpisodeData> {
                 .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
                 .unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()),
             match ep_type.as_deref() {
-                Some("Canon") => EpisodeType::Canon,
+                Some("Manga Canon") => EpisodeType::Canon,
                 Some("Filler") => EpisodeType::Filler,
-                Some("Mixed") => EpisodeType::Mixed,
+                Some("Mixed Canon/Filler") => EpisodeType::Mixed,
                 Some("Anime Canon") => EpisodeType::AnimeCanon,
-                _ => EpisodeType::Canon,
+                _ => EpisodeType::Unknown,
             },
             title.as_deref().unwrap_or("Untitled"),
             None,
