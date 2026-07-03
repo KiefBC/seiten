@@ -1,4 +1,4 @@
-use app::*;
+use app::{api::anidb::fuzzy::normalize_title, *};
 use axum::Router;
 use chrono::Local;
 use entity::{
@@ -172,6 +172,7 @@ async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::e
 
         let language = parts[2].to_string();
         let title = parts[3].to_string();
+        let normalized_title = normalize_title(&title);
 
         let title_type_enum = match title_type {
             1 => TitleType::Primary,
@@ -187,6 +188,7 @@ async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::e
             title_type: Set(title_type_enum),
             language: Set(language),
             title: Set(title),
+            normalized_title: Set(normalized_title),
         };
 
         titles.push(new_title);

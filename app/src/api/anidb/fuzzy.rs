@@ -89,7 +89,7 @@ pub fn fuzzy_match_title(query: &str, titles: &[TitleEntry]) -> Option<FuzzyMatc
     let normalized_query = normalize_title(query);
     log!("[fuzzy]   normalized '{}' -> '{}'", query, normalized_query);
 
-    let title_strings: Vec<&str> = titles.iter().map(|t| t.title.as_str()).collect();
+    let title_strings: Vec<&str> = titles.iter().map(|t| t.normalized_title.as_str()).collect();
     let matches = fuzzy_search_best_n(&normalized_query, &title_strings, TOP_N);
 
     let mut best_match: Option<FuzzyMatchResult> = None;
@@ -210,8 +210,14 @@ mod tests {
     fn test_normalize_title() {
         assert_eq!(normalize_title("Naruto Shippuden"), "naruto shippuden");
         assert_eq!(normalize_title("One Piece (TV)"), "one piece");
-        assert_eq!(normalize_title("Attack on Titan Season 1"), "attack on titan");
-        assert_eq!(normalize_title("My Hero Academia 2nd Season"), "my hero academia");
+        assert_eq!(
+            normalize_title("Attack on Titan Season 1"),
+            "attack on titan"
+        );
+        assert_eq!(
+            normalize_title("My Hero Academia 2nd Season"),
+            "my hero academia"
+        );
         assert_eq!(normalize_title("Demon Slayer: The Movie"), "demon slayer:");
     }
 

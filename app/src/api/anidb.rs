@@ -1,7 +1,3 @@
-//! AniDB integration: fetch and parse anime XML from the AniDB HTTP API,
-//! query the locally-synced titles dump, and enrich stored series/episodes
-//! with AniDB metadata.
-
 pub mod fuzzy;
 
 use std::collections::HashMap;
@@ -9,8 +5,6 @@ use std::collections::HashMap;
 use chrono::NaiveDate;
 use leptos::logging::log;
 use leptos::prelude::*;
-use sea_orm::prelude::Expr;
-use sea_orm::sea_query::ExprTrait;
 use sea_orm::ActiveValue::Set;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait, QueryFilter,
@@ -21,6 +15,7 @@ use uuid::Uuid;
 
 use ::entity::{anidb_title, episode, prelude::*, series};
 
+use crate::api::anidb::fuzzy::normalize_title;
 use crate::{AniDBEpisodeData, AniDBSeriesData, AppState};
 
 /// Root anime element from AniDB HTTP API response
@@ -134,6 +129,7 @@ struct AniDBErrorXML {
 pub struct TitleEntry {
     pub anime_id: i32,
     pub title: String,
+    pub normalized_title: String,
     pub title_type: anidb_title::TitleType,
     pub language: String,
 }
@@ -143,6 +139,7 @@ impl From<anidb_title::Model> for TitleEntry {
         TitleEntry {
             anime_id: t.anime_id,
             title: t.title,
+            normalized_title: t.normalized_title,
             title_type: t.title_type,
             language: t.language,
         }
@@ -393,11 +390,11 @@ async fn find_anime_id_by_exact_title(
     db: &DatabaseConnection,
     title: &str,
 ) -> Result<Option<i32>, DbErr> {
-    let normalized_title = title.to_lowercase();
+    let normalized_query = normalize_title(title);
 
     // Use raw SQL with LOWER() for SQLite compatibility
     let result = anidb_title::Entity::find()
-        .filter(Expr::cust("LOWER(title)").eq(&normalized_title))
+        .filter(anidb_title::Column::NormalizedTitle.eq(&normalized_query))
         .one(db)
         .await?;
 
