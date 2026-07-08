@@ -96,7 +96,12 @@ pub fn fuzzy_match_title(query: &str, titles: &[TitleEntry]) -> Option<FuzzyMatc
     let mut best_adjusted_score: f32 = 0.0;
 
     for (title_str, score) in matches {
-        if let Some(entry) = titles.iter().find(|t| t.title.as_str() == title_str) {
+        // There may be collisions so best we just collect em all
+        let entries = titles
+            .iter()
+            .filter(|t| t.normalized_title.as_str() == title_str);
+
+        for entry in entries {
             let adjusted_score = (score + title_type_boost(&entry.title_type)).min(1.0);
 
             log!(
