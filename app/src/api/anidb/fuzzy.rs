@@ -96,13 +96,13 @@ pub fn fuzzy_match_title(query: &str, titles: &[TitleEntry]) -> Option<FuzzyMatc
     let mut best_adjusted_score: f32 = 0.0;
 
     for (title_str, score) in matches {
-        // There may be collisions so best we just collect em all
+        // Normalization is lossy so several titles can share one key
         let entries = titles
             .iter()
             .filter(|t| t.normalized_title.as_str() == title_str);
 
         for entry in entries {
-            let adjusted_score = (score + title_type_boost(&entry.title_type)).min(1.0);
+            let adjusted_score = score + title_type_boost(&entry.title_type);
 
             log!(
                 "[fuzzy]   candidate '{}' (anime_id={}, score={:.3}, adjusted={:.3}, type={:?})",
@@ -118,7 +118,7 @@ pub fn fuzzy_match_title(query: &str, titles: &[TitleEntry]) -> Option<FuzzyMatc
                 best_match = Some(FuzzyMatchResult {
                     anime_id: entry.anime_id,
                     matched_title: entry.title.clone(),
-                    score: adjusted_score,
+                    score: adjusted_score.min(1.0),
                     title_type: entry.title_type.clone(),
                     language: entry.language.clone(),
                 });
@@ -211,6 +211,21 @@ pub async fn smart_fuzzy_match(query: &str, db: &DatabaseConnection) -> Option<F
 mod tests {
     use super::*;
 
+    fn test_title_entry(
+        anime_id: i32,
+        title: String,
+        title_type: TitleType,
+        language: String,
+    ) -> TitleEntry {
+        TitleEntry {
+            anime_id,
+            title: title.clone(),
+            normalized_title: normalize_title(&title),
+            title_type,
+            language,
+        }
+    }
+
     #[test]
     fn test_normalize_title() {
         assert_eq!(normalize_title("Naruto Shippuden"), "naruto shippuden");
@@ -231,5 +246,27 @@ mod tests {
         assert!(title_type_boost(&TitleType::Official) > title_type_boost(&TitleType::Primary));
         assert!(title_type_boost(&TitleType::Primary) > title_type_boost(&TitleType::Synonym));
         assert!(title_type_boost(&TitleType::Synonym) > title_type_boost(&TitleType::Short));
+    }
+
+    #[test]
+    fn test_map_back() {
+        let test_title = vec![
+            test_title_entry(
+                1,
+                "Naruto Shippuden".to_string(),
+                TitleType::Short,
+                "en".to_string(),
+            ),
+            test_title_entry(
+                2,
+                "Naruto Shippuden".to_string(),
+                TitleType::Official,
+                "en".to_string(),
+            ),
+        ];
+        let result = fuzzy_match_title("NARUTO SHIPPUDEN", &test_title)
+            .expect("we expected a map back result");
+        assert!(result.anime_id == 2);
+        assert!(result.matched_title == "Naruto Shippuden");
     }
 }
