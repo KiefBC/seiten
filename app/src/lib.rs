@@ -160,8 +160,8 @@ async fn import_guide(input: String, show: Option<String>) -> Result<String, Ser
 }
 
 #[server]
-async fn create_playlist(id: String) -> Result<String, ServerFnError> {
-    Ok(api::library::playlist(&expect_context::<AppState>(), &id).await?)
+async fn create_collection(id: String) -> Result<String, ServerFnError> {
+    Ok(api::library::create_collection(&expect_context::<AppState>(), &id).await?)
 }
 
 #[cfg(feature = "ssr")]

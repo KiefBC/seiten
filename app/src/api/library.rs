@@ -316,7 +316,7 @@ async fn sync(state: &AppState, plex: Plex) -> Result<String> {
     let now = Local::now();
     for (i, (section, show, mut slug, pinned)) in pending.into_iter().enumerate() {
         state.job.lock().await.message = format!("Syncing {} of {total} · {}", i + 1, show.title);
-        let items = plex.episodes(&show.rating_key).await?;
+        let items = plex.episodes(&show.rating_key, &section).await?;
         if let Some(key) = &slug {
             let fresh = cached
                 .get(key)
@@ -381,7 +381,7 @@ async fn sync(state: &AppState, plex: Plex) -> Result<String> {
     Ok(message)
 }
 
-pub async fn playlist(state: &AppState, id: &str) -> Result<String> {
+pub async fn create_collection(state: &AppState, id: &str) -> Result<String> {
     let _guard = state.writer.try_lock().map_err(|_| BUSY)?;
     let row = plex_show::Entity::find_by_id(id)
         .one(&state.db)
@@ -394,7 +394,7 @@ pub async fn playlist(state: &AppState, id: &str) -> Result<String> {
         ));
     }
     let items = inventory(&row)?;
-    let live = plex.episodes(id).await?;
+    let live = plex.episodes(id, &row.section).await?;
     let identity = |e: &Item| {
         (
             e.rating_key.clone(),
@@ -417,5 +417,6 @@ pub async fn playlist(state: &AppState, id: &str) -> Result<String> {
         .filter(|(_, e)| e.kind.group() == EpisodeType::Canon)
         .map(|(i, _)| i.rating_key.as_str())
         .collect();
-    plex.playlist(&row.machine, &row.title, &keys).await
+    plex.create_collection(&row.machine, &row.section, &row.title, &keys)
+        .await
 }

@@ -33,7 +33,7 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
     };
     let standalone = !show.plex && matched.is_empty();
     let multiple = matched.len() > 1;
-    let playlist = (!matched.is_empty()).then(|| {
+    let collection = (!matched.is_empty()).then(|| {
         view! {
             <div class="exports">
                 {matched
@@ -41,18 +41,18 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                     .map(|series| {
                         let key = StoredValue::new(series.id);
                         let label = if multiple {
-                            format!("Create playlist · {}", series.title)
+                            format!("Create Plex collection · {}", series.title)
                         } else {
-                            "Create Plex playlist".to_owned()
+                            "Create Plex collection".to_owned()
                         };
                         view! {
                             <div class="actions">
                                 <button
                                     class="primary"
                                     disabled=move || ui.busy.get() || series.canon == 0
-                                    on:click=move |_| ui.playlist(key.get_value())
+                                    on:click=move |_| ui.collection(key.get_value())
                                 >
-                                    <Icon name="playlist" />
+                                    <Icon name="collection" />
                                     {label}
                                 </button>
                                 <small>{format!("{} canon episodes", series.canon)}</small>
@@ -111,7 +111,7 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                                     })
                             }}
                         </div>
-                        {playlist}
+                        {collection}
                         {(!show.plex)
                             .then(move || {
                                 view! {
@@ -142,7 +142,7 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                 .then(|| {
                     view! {
                         <p class="guide-hint">
-                            "To create a playlist, open the show in your "
+                            "To create a collection, open the show in your "
                             <a href="/?tab=library">"Plex library"</a>" and link this guide."
                         </p>
                     }

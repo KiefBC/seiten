@@ -31,7 +31,7 @@ fn Icon(name: &'static str) -> impl IntoView {
         "book" => "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
         "library" => "M4 4v16m4-16v16m4-15v15m3-16 5 15",
         "search" => "M16 16l5 5M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0",
-        "playlist" => "M3 5h13M3 10h13M3 15h6m8-1v8m-4-4h8",
+        "collection" => "M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM17.5 14v8m-4-4h8",
         "back" => "M20 12H4m7-7-7 7 7 7",
         "arrow" => "M4 12h16m-7-7 7 7-7 7",
         "close" => "M6 6l12 12M6 18 18 6",
@@ -156,11 +156,11 @@ impl Controls {
         });
     }
 
-    fn playlist(self, id: String) {
+    fn collection(self, id: String) {
         self.busy.set(true);
-        self.message("Checking episodes in Plex…".into(), false);
+        self.message("Checking episodes and collections in Plex…".into(), false);
         spawn_local(async move {
-            match create_playlist(id).await {
+            match create_collection(id).await {
                 Ok(text) => {
                     self.message(text, false);
                     self.busy.set(false);
@@ -394,7 +394,7 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
                 {if guides {
                     view! {
                         <p>
-                            "Save an AnimeFillerList guide or open a matched series to create a canon playlist."
+                            "Save an AnimeFillerList guide or open a matched series to create a canon collection in Plex."
                         </p>
                         <Import />
                     }
@@ -404,7 +404,7 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
                         {if total == 0 {
                             view! {
                                 <p>
-                                    "Sync your anime from Plex and turn canon episodes into filler-free playlists."
+                                    "Sync your anime and create filler-free collections in Plex."
                                 </p>
                             }
                                 .into_any()

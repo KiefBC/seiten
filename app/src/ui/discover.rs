@@ -75,7 +75,7 @@ fn Preview(library: bool, shows: Vec<Summary>) -> impl IntoView {
             {if shows.is_empty() {
                 view! {
                     <p class="muted">
-                        "Sync Plex to see your anime and build playlists from the episodes you own."
+                        "Sync Plex to see your anime and build collections from the episodes you own."
                     </p>
                 }
                     .into_any()

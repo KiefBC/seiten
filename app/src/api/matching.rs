@@ -134,7 +134,7 @@ impl Index {
 }
 
 // Later seasons need an observed anchor. Counting files would shift every
-// classification after a missing episode. Specials are never playlist items.
+// classification after a missing episode. Specials are never collection items.
 pub(super) fn classify(items: &[Item], guide: &[Episode]) -> Vec<Episode> {
     let mut index = Index::default();
     let mut by_number = HashMap::new();

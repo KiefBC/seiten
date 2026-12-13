@@ -32,6 +32,8 @@ struct Envelope {
 #[serde(rename_all = "camelCase")]
 struct Container {
     machine_identifier: Option<String>,
+    #[serde(default, rename = "librarySectionID")]
+    section_id: Value,
     #[serde(default, rename = "Directory")]
     sections: Vec<Section>,
     #[serde(rename = "Metadata")]
@@ -67,6 +69,10 @@ pub(super) struct Item {
     pub rating_key: String,
     #[serde(default)]
     pub title: String,
+    #[serde(skip_serializing)]
+    pub subtype: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub smart: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub year: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -88,6 +94,13 @@ pub(super) struct Item {
     pub media: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<MediaFile>,
+}
+
+impl Item {
+    fn is_episode_collection(&self) -> bool {
+        self.subtype.as_deref().is_none_or(|t| t == "episode")
+            && (self.smart.is_null() || self.smart == false || self.smart == 0 || self.smart == "0")
+    }
 }
 
 // Plex varies the type of optional fields between server versions and
@@ -365,8 +378,9 @@ impl Plex {
             .collect())
     }
 
-    async fn items(&self, path: &str) -> Result<Vec<Item>> {
+    async fn items(&self, path: &str, section: &str) -> Result<Vec<Item>> {
         const LIMIT: usize = 200;
+        let section_id: u64 = section.parse().map_err(|_| INVALID)?;
         let mut all = vec![];
         let mut seen = HashSet::new();
         let mut expected = None;
@@ -382,6 +396,12 @@ impl Plex {
                     ]),
             )
             .await?;
+            // A series can move between Plex libraries after the last sync.
+            if !page.section_id.is_null() && number(&page.section_id) != Some(section_id) {
+                return Err(Error(
+                    "The Plex library has changed. Sync your library first.",
+                ));
+            }
             if page.offset.is_some_and(|offset| offset != start)
                 || (expected.is_some() && expected != page.total_size)
             {
@@ -417,19 +437,19 @@ impl Plex {
     }
 
     pub async fn shows(&self, section: &Section) -> Result<Vec<Item>> {
-        self.items(&format!(
-            "/library/sections/{}/all?includeGuids=1",
-            section.key
-        ))
+        self.items(
+            &format!("/library/sections/{}/all?includeGuids=1", section.key),
+            &section.key,
+        )
         .await
     }
 
-    pub async fn episodes(&self, id: &str) -> Result<Vec<Item>> {
+    pub async fn episodes(&self, id: &str, section: &str) -> Result<Vec<Item>> {
         if !numeric(id) {
             return Err(INVALID);
         }
         let mut items = self
-            .items(&format!("/library/metadata/{id}/allLeaves"))
+            .items(&format!("/library/metadata/{id}/allLeaves"), section)
             .await?;
         for episode in &mut items {
             episode.files = media_files(&episode.media.take());
@@ -438,33 +458,69 @@ impl Plex {
         Ok(items)
     }
 
-    pub async fn playlist(&self, machine: &str, name: &str, keys: &[&str]) -> Result<String> {
-        if keys.is_empty() || keys.iter().any(|id| !numeric(id)) {
+    async fn collection_matches(
+        &self,
+        section: &str,
+        id: &str,
+        expected: &HashSet<&str>,
+    ) -> Result<bool> {
+        let members = self
+            .items(&format!("/library/collections/{id}/items"), section)
+            .await?;
+        // Plex may sort a collection differently from the order it was sent.
+        // items() has already rejected repeated keys across all pages.
+        Ok(members.len() == expected.len()
+            && members
+                .iter()
+                .all(|i| expected.contains(i.rating_key.as_str())))
+    }
+
+    pub async fn create_collection(
+        &self,
+        machine: &str,
+        section: &str,
+        name: &str,
+        keys: &[&str],
+    ) -> Result<String> {
+        if keys.is_empty() {
             return Err(Error(
                 "There are no confirmed canon episodes in Plex for this series.",
             ));
         }
-        let playlists = self.items("/playlists").await?;
+        let expected: HashSet<_> = keys.iter().copied().collect();
+        if expected.len() != keys.len() || keys.iter().any(|id| !numeric(id)) {
+            return Err(INVALID);
+        }
+        let collections = self
+            .items(&format!("/library/sections/{section}/collections"), section)
+            .await?;
         let base = format!("{name} · Canon (Seiten)");
-        let mut title = base.clone();
-        // Keep unrelated and user-edited playlists intact. An unchanged export
-        // is a no-op. A changed selection gets its own numbered copy.
-        for n in 2.. {
-            let mut found = false;
-            for list in playlists.iter().filter(|p| p.title == title) {
-                found = true;
-                let current = self
-                    .items(&format!("/playlists/{}/items", list.rating_key))
-                    .await?;
-                if current
-                    .iter()
-                    .map(|i| i.rating_key.as_str())
-                    .eq(keys.iter().copied())
-                {
-                    return Ok(format!("“{title}” is already up to date in Plex."));
-                }
+        // Reuse an exact match even if a previous numbered copy was renamed.
+        // Never add episodes to an existing, possibly hand-curated collection.
+        for entry in &collections {
+            let numbered = entry
+                .title
+                .strip_prefix(&base)
+                .and_then(|suffix| suffix.strip_prefix(' '))
+                .is_some_and(numeric);
+            if (entry.title == base || numbered)
+                && entry.is_episode_collection()
+                && self
+                    .collection_matches(section, &entry.rating_key, &expected)
+                    .await?
+            {
+                return Ok(format!(
+                    "Plex collection “{}” is already up to date.",
+                    entry.title
+                ));
             }
-            if !found {
+        }
+        let mut title = base.clone();
+        for n in 2.. {
+            if !collections
+                .iter()
+                .any(|c| c.title.eq_ignore_ascii_case(&title))
+            {
                 break;
             }
             title = format!("{base} {n}");
@@ -477,31 +533,44 @@ impl Plex {
         };
         let mut chunks = keys.chunks(100);
         let seed = uri(chunks.next().ok_or(INVALID)?);
-        let result = Self::json(self.request(Method::POST, "/playlists").query(&[
-            ("type", "video"),
+        let result = Self::json(self.request(Method::POST, "/library/collections").query(&[
+            ("sectionId", section),
+            ("type", "4"), // Plex episode, not the entire series.
             ("smart", "0"),
             ("title", &title),
             ("uri", &seed),
         ]))
         .await?;
-        let id = result
-            .items
-            .and_then(|mut items| items.pop())
-            .map(|item| item.rating_key)
-            .filter(|id| numeric(id))
-            .ok_or(INVALID)?;
+        const PARTIAL: Error = Error(
+            "Plex may have saved an incomplete collection. Check its episodes in Plex before retrying.",
+        );
+        let Some([created]) = result.items.as_deref() else {
+            return Err(PARTIAL);
+        };
+        let id = &created.rating_key;
+        if !numeric(id)
+            || !created.is_episode_collection()
+            || collections.iter().any(|c| c.rating_key == *id)
+        {
+            return Err(PARTIAL);
+        }
         for group in chunks {
             Self::send(
-                self.request(Method::PUT, &format!("/playlists/{id}/items"))
+                self.request(Method::PUT, &format!("/library/collections/{id}/items"))
                     .query(&[("uri", uri(group))]),
             )
             .await
-            .map_err(|_| {
-                Error("Plex saved a partial playlist. Check it in Plex before retrying.")
-            })?;
+            .map_err(|_| PARTIAL)?;
+        }
+        if !self
+            .collection_matches(section, id, &expected)
+            .await
+            .map_err(|_| PARTIAL)?
+        {
+            return Err(PARTIAL);
         }
         Ok(format!(
-            "Created “{title}” in Plex with {} episodes.",
+            "Created Plex collection “{title}” with {} episodes.",
             keys.len()
         ))
     }
