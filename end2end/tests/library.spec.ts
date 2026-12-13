@@ -191,16 +191,16 @@ test("sync, classify, reload and create canon-only Plex collections", async ({ p
         monday: isoDay(0), next: isoDay(7), premiere: isoDay(10),
       };
     });
-    const event = { id: 1, library_id: "11", season: 2, finale: false };
+    const event = { id: 1, library_id: "11", season: 2, premiere: false, finale: false };
     const timed = (number:number, at:string) => ({...event, when: {Episode: {number, at}}});
     await page.route("**/api/get_calendar*", route => {
       const body = route.request().postData() ?? "";
       const starts = [
-        {...event, id: 2, library_id: "12", when: {Premiere: dates.premiere}},
+        {...event, id: 2, library_id: "12", premiere:true, when: {Premiere: dates.premiere}},
       ];
       const week = [
         {...timed(4, dates.second), finale: true}, timed(3, dates.first), timed(2, dates.prior),
-        {...timed(1, dates.sunday), id: 3, season: 3},
+        {...timed(1, dates.sunday), id: 3, season: 3, premiere:true},
         {...timed(5, dates.first), library_id: "99"},
       ];
       return route.fulfill({json: body.includes("Premieres") ? starts : body.includes(dates.monday) ? week : []});

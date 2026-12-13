@@ -150,6 +150,41 @@ fn numbering(id: u32, mappings: &[Ids]) -> (Option<u32>, u32, bool) {
     (Some(season as u32), offset as u32, continues)
 }
 
+// Newly announced seasons may be named before TVDB mappings are published.
+// Never derive a season from the position in the Plex library or a sequel count.
+fn named_season(name: &str) -> Option<u32> {
+    let name = name.to_ascii_lowercase();
+    let words = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    words.windows(2).find_map(|pair| {
+        let n = match pair {
+            ["season", n] => n.parse().ok(),
+            [n, "season"] => ["st", "nd", "rd", "th"]
+                .iter()
+                .find_map(|suffix| n.strip_suffix(suffix)?.parse().ok()),
+            _ => None,
+        };
+        n.filter(|n| *n > 0)
+    })
+}
+
+fn later_part(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let mut words = lower.split_whitespace();
+    while let Some(word) = words.next() {
+        if matches!(word, "part" | "cour") {
+            let n = words
+                .next()
+                .unwrap_or_default()
+                .trim_matches(|c: char| !c.is_ascii_alphanumeric());
+            return matches!(n, "ii" | "iii" | "iv") || n.parse::<u32>().is_ok_and(|n| n > 1);
+        }
+    }
+    false
+}
+
 fn broadcasts(
     items: &[Value],
     range: CalendarRange,
@@ -182,12 +217,15 @@ fn broadcasts(
             let show = pick(media)?;
             let owner = series(media, library)?;
             let (season, offset, continues) = numbering(show.id, mappings);
-            if season == Some(0)
-                || (offset > 0
-                    && (range == CalendarRange::Premieres || media["status"] != "RELEASING"))
-            {
+            let split = offset > 0 || later_part(&show.title);
+            if season == Some(0) || (split && media["status"] != "RELEASING") {
                 return None;
             }
+            let season = if split && offset == 0 {
+                None
+            } else {
+                season.or_else(|| named_season(&show.title))
+            };
             let (when, finale, key) = match when {
                 Airtime::Episode { number, at } => {
                     let finale = !continues && number > 1 && media["episodes"] == number;
@@ -206,6 +244,7 @@ fn broadcasts(
                 id: show.id,
                 library_id: owner.key.clone(),
                 season,
+                premiere: key == 1 && !split,
                 finale,
                 when,
             })
@@ -328,6 +367,25 @@ mod tests {
         assert!(events[2].finale);
         assert!(!events[3].finale);
         assert_eq!(events[3].season, None);
+    }
+
+    #[test]
+    fn announcements_use_explicit_season_names_and_skip_continuations() {
+        assert_eq!(named_season("Example 3rd Season"), Some(3));
+        assert_eq!(named_season("Example 2026"), None);
+        let mut start = anime(1, "NOT_YET_RELEASED");
+        start["title"]["english"] = json!("Example Season 2");
+        let mut continuation = start.clone();
+        continuation["title"]["english"] = json!("Example Season 2 Part 2");
+        let items = broadcasts(
+            &[continuation, start],
+            CalendarRange::Premieres,
+            &vec![owned("11", 1)],
+            &[],
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].season, Some(2));
+        assert!(items[0].premiere);
     }
 
     #[test]

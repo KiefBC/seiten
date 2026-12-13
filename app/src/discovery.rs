@@ -11,6 +11,7 @@ pub struct Broadcast {
     pub id: u32,
     pub library_id: String,
     pub season: Option<u32>,
+    pub premiere: bool,
     pub finale: bool,
     pub when: Airtime,
 }

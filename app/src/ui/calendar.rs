@@ -29,10 +29,6 @@ impl Airtime {
             Self::Premiere(_) => 1,
         }
     }
-
-    fn is_premiere(self) -> bool {
-        self.number() == 1
-    }
 }
 
 fn schedule(range: CalendarRange, shows: LibraryShows) -> Schedule {
@@ -84,7 +80,6 @@ pub(super) fn Calendar(shows: Vec<Summary>) -> impl IntoView {
     view! {
         <div class="discover calendar">
             <div class="wrap">
-
                 {if empty {
                     view! {
                         <h1>"Airing calendar"</h1>
@@ -237,7 +232,7 @@ fn ScheduleView(today: NaiveDate, shows: LibraryShows) -> impl IntoView {
                 }
             }}
         </section>
-    }
+    }.into_any()
 }
 
 #[component]
@@ -315,7 +310,7 @@ fn CalendarGrid(
                                     })}
                                     <div class="markers" aria-hidden="true">
                                         {items.iter().take(4).map(|item| view! {
-                                            <i class:premiere=item.when.is_premiere() class:finale=item.finale />
+                                            <i class:premiere=item.premiere class:finale=item.finale />
                                         }).collect_view()}
                                     </div>
                                     <div class="entries">
@@ -340,7 +335,7 @@ fn CalendarGrid(
                 }
             }}
         </div>
-    }
+    }.into_any()
 }
 
 fn place(
@@ -366,7 +361,7 @@ fn Event(item: Broadcast, shows: LibraryShows) -> impl IntoView {
         .season
         .map_or_else(|| "??".to_string(), |n| format!("{n:02}"));
     let code = format!("S{season}E{:02}", item.when.number());
-    let kind = if item.when.is_premiere() {
+    let kind = if item.premiere {
         "Season premiere"
     } else if item.finale {
         "Season finale"
@@ -380,7 +375,7 @@ fn Event(item: Broadcast, shows: LibraryShows) -> impl IntoView {
     );
     let label = format!("{name} {code} · {kind} · {date} · {clock}");
     view! {
-        <a class="broadcast" class:premiere=item.when.is_premiere() class:finale=item.finale
+        <a class="broadcast" class:premiere=item.premiere class:finale=item.finale
             href=link(&item.library_id) title=label.clone() aria-label=label>
             <span>{name}</span>" "<b>{code}</b>
         </a>
