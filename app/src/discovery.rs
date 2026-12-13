@@ -10,8 +10,8 @@ pub enum CalendarRange {
 pub struct Broadcast {
     pub id: u32,
     pub library_id: String,
-    pub title: String,
-    pub image: Option<String>,
+    pub season: Option<u32>,
+    pub finale: bool,
     pub when: Airtime,
 }
 

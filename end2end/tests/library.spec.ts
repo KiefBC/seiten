@@ -191,50 +191,66 @@ test("sync, classify, reload and create canon-only Plex collections", async ({ p
         monday: isoDay(0), next: isoDay(7), premiere: isoDay(10),
       };
     });
-    const event = { id: 1, library_id: "11", title: "Naruto", image: null };
+    const event = { id: 1, library_id: "11", season: 2, finale: false };
     const timed = (number:number, at:string) => ({...event, when: {Episode: {number, at}}});
     await page.route("**/api/get_calendar*", route => {
       const body = route.request().postData() ?? "";
       const starts = [
-        {...event, id: 2, title: "Unlisted Show Season 2", library_id: "12", when: {Premiere: dates.premiere}},
+        {...event, id: 2, library_id: "12", when: {Premiere: dates.premiere}},
       ];
       const week = [
-        timed(4, dates.second), timed(3, dates.first), timed(2, dates.prior),
-        {...timed(1, dates.sunday), id: 3, title: "Naruto Season 2"},
-        {...timed(5, dates.first), library_id: "99", title: "Unowned"},
+        {...timed(4, dates.second), finale: true}, timed(3, dates.first), timed(2, dates.prior),
+        {...timed(1, dates.sunday), id: 3, season: 3},
+        {...timed(5, dates.first), library_id: "99"},
       ];
       return route.fulfill({json: body.includes("Premieres") ? starts : body.includes(dates.monday) ? week : []});
     });
     await nav("Calendar").click();
     await expect(page.locator("nav a.active")).toHaveText("Calendar");
-    await expect(page.locator(".day")).toHaveCount(7);
+    const days = page.locator(".dates .day");
+    const monday = page.locator(`.day[data-date="${dates.monday}"]`);
+    await expect(page.locator(".weekdays span")).toHaveCount(7);
     await expect(page.locator(".day time[aria-current=date]")).toHaveCount(1);
-    const monday = page.locator(".day").first();
-    await expect(monday.locator("h3")).toContainText("Monday");
-    await expect(monday.locator(".broadcast small")).toHaveText(["Episode 3", "Episode 4"]);
-    await expect(monday.locator(".broadcast time")).toHaveText(["8:00 PM", "9:00 PM"]);
-    await expect(page.locator(".week .broadcast")).toHaveCount(3);
-    await expect(page.locator(".day").last()).toContainText("Season premiere");
+    expect([28,35,42]).toContain(await days.count());
+    await expect(page.locator(".calendar img")).toHaveCount(0);
+    await expect(monday.locator(".broadcast")).toHaveText(["Naruto S02E03", "Naruto S02E04"]);
+    await expect(monday.locator(".broadcast").first()).toHaveAttribute("title", /8:00 PM/);
+    await expect(monday.locator(".finale.broadcast")).toHaveText("Naruto S02E04");
+    await expect(page.locator(".dates .broadcast.premiere").filter({hasText:"Naruto"})).toHaveText("Naruto S03E01");
+    const colors = await page.locator(".dates .broadcast").evaluateAll(links =>
+      new Set(links.map(link=>getComputedStyle(link).backgroundColor)).size);
+    expect(colors).toBe(3);
     await expect(page.locator(".season-list time")).toHaveAttribute("datetime", dates.premiere);
+    const month = await page.locator(".calendar h1").innerText();
+    await button("Next month").press("Enter");
+    await expect(page.locator(".calendar h1")).not.toHaveText(month);
+    await button("Previous month").click();
+    await expect(page.locator(".calendar h1")).toHaveText(month);
+    await button("Today").click();
+    await button(/^Week$/).click();
+    await expect(days).toHaveCount(7);
+    await expect(page.locator(".dates .broadcast")).toHaveCount(3);
     await button("Previous week").click();
-    await expect(page.locator(".calendar .empty")).toContainText("No episodes scheduled");
-    await expect(button("Previous week")).toBeDisabled();
+    await expect(page.locator(".calendar-message")).toContainText("No airings scheduled");
     await button("Today").click();
     await button("Next week").press("Enter");
-    await expect(monday.locator("time").first()).toHaveAttribute("datetime",dates.next);
-    await expect(page.locator(".day").nth(3)).toContainText("Unlisted Show Season 2");
-    await expect(page.locator(".week .broadcast")).toContainText("Time TBA");
+    await expect(days.first()).toHaveAttribute("data-date", dates.next);
+    await expect(days.nth(3).locator(".broadcast")).toHaveText("Unlisted Show S02E01");
+    await expect(days.nth(3).locator(".broadcast")).toHaveAttribute("title", /Time TBA/);
     await button("Today").click();
     await page.setViewportSize({width:375,height:812});
     await page.reload({waitUntil:"networkidle"});
-    await expect(monday.locator(".broadcast")).toHaveCount(2);
+    // Monday may be in the preceding month, so use a visible day in this month.
+    const target = await monday.locator("button").isEnabled() ? monday : days.nth(6);
+    await target.locator("button").click();
+    await expect(page.locator(".day-agenda .broadcast").first()).toContainText("Naruto");
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
     await expect(page.locator(".status")).toBeInViewport();
-    await monday.locator(".broadcast").first().click();
+    await page.locator(".day-agenda .broadcast").first().click();
     await expect(page.locator(".detail h1")).toHaveText("Naruto");
     await page.unroute("**/api/get_calendar*");
     await nav("Calendar").click();
-    await expect(page.locator(".calendar .no-feed")).toContainText("temporarily unavailable");
+    await expect(page.locator(".calendar-message")).toContainText("temporarily unavailable");
     await expect(page.locator(".premieres")).toContainText("temporarily unavailable");
     await page.setViewportSize({width:1280,height:850});
     await nav("Library").click();

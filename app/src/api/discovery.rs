@@ -321,7 +321,7 @@ pub async fn home(state: &AppState) -> Result<Discovery> {
 }
 
 #[derive(Default, Copy, Clone, Debug, Deserialize)]
-struct Season {
+struct TvdbNumber {
     tvdb: Option<i32>,
 }
 
@@ -346,7 +346,8 @@ struct Ids {
     mal_id: Option<u32>,
     livechart_id: Option<u32>,
     tvdb_id: Option<u32>,
-    season: Option<Season>,
+    season: Option<TvdbNumber>,
+    episode_offset: Option<TvdbNumber>,
     #[serde(rename = "type", default)]
     format: Option<Format>,
 }

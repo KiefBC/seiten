@@ -492,81 +492,118 @@ footer a { color: var(--sea) }
 }
 
 /* Airing calendar */
-.calendar { padding-top: calc(var(--bar) + clamp(48px, 5.2vw, 88px)) }
-.calendar-intro { margin: 12px 0 40px; color: #d8e7ff; text-shadow: 0 1px 6px var(--ink) }
+.calendar {
+  --episode: #81d6ed;
+  --premiere: #f6cb89;
+  --finale: #c6b3ff;
+  --border: #293c56;
+  padding-top: calc(var(--bar) + clamp(36px, 4.4vw, 78px));
+}
+.calendar .wrap { width: min(93%, 1500px) }
+.calendar-sync { margin-top: 28px }
 .calendar-sync .primary { margin-top: 18px }
-.calendar .toolbar { flex-wrap: wrap }
-.week-toolbar h2 { text-shadow: 0 2px 12px var(--ink); font-size: 1.35rem }
-.week-toolbar .this-week { width: auto; padding-inline: 18px; font-size: .86rem; font-weight: 750 }
-.week { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: clamp(8px,1vw,16px) }
-.day { margin: 0; min-width: 0 }
-.day h3 {
-  margin: 0; display: flex; align-items: center; justify-content: space-between; gap: 4px;
-  padding: 10px; background: #0a1930df; border: 1px solid #99bae342; border-radius: 12px;
-  font-size: .88rem; font-weight: 700; letter-spacing: -.02em;
+.calendar-bar, .calendar-controls, .calendar-controls button, .calendar-key, .calendar-key span {
+  display: flex; align-items: center;
 }
-.day h3 time {
-  color: #c2d2e9; font-weight: 800; display: grid; place-items: center; width: 28px; height: 28px;
-  border-radius: 50%; font-variant-numeric: tabular-nums;
+.calendar-bar { gap: 18px }
+.calendar-bar h1 { font-size: clamp(1.8rem, 2.7vw, 2.8rem); letter-spacing: -.045em }
+.calendar-controls {
+  gap: 2px; padding: 3px; background: #09182edb; border: 1px solid #59769788; border-radius: 12px;
 }
-.today h3 { color: var(--sea); background: #0c3045ef; border-color: #75e7f580 }
-.today h3 time { background: var(--sea); color: #061b2a }
+.calendar-controls button {
+  justify-content: center; min-height: 34px; min-width: 35px; padding: 0 10px;
+  font-size: .85rem; font-weight: 750; color: #c4d6ee; border-radius: 8px;
+}
+.calendar-controls svg { width: 17px }
+.calendar-controls button:enabled:hover { color: white; background: #223955 }
+.calendar-controls button:disabled { opacity: .36 }
+.calendar-controls.modes { margin-left: auto }
+.modes button { padding: 0 16px }
+.calendar-controls [aria-pressed=true] { background: #17405a; color: var(--sea) }
+.calendar-key { flex-wrap: wrap; gap: 8px 20px; margin: 19px 0; font-size: .79rem; font-weight: 650; color: #d5e2f5 }
+.calendar-key span { gap: 8px; text-shadow: 0 1px 3px #05122d }
+.calendar-key i, .markers i { color: var(--episode) }
+.calendar :is(.calendar-key .premiere i, i.premiere) { color: var(--premiere) }
+.calendar :is(.calendar-key .finale i, i.finale) { color: var(--finale) }
+.calendar-grid {
+  background: #09152aef; border: 1px solid #3c5270; border-radius: 15px;
+  box-shadow: 0 18px 45px #030a1c40; font-variant-numeric: tabular-nums;
+}
+.weekdays, .dates { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)) }
+.weekdays { color: #bfcfe4; font-size: .8rem; font-weight: 750; text-align: center; background: #142842c9; border-radius: 14px 14px 0 0 }
+.weekdays span { padding: 10px 0 }
+.dates { gap: 1px; background: var(--border); border-top: 1px solid var(--border); border-radius: 0 0 14px 14px; overflow: hidden }
+.day { position: relative; min-height: 196px; min-width: 0; padding: 7px; background: #0d1b31 }
+.monthly .day { min-height: clamp(100px, 12vh, 156px) }
+.day:nth-child(7n), .day:nth-child(7n-1) { background: #102038 }
+.day.outside { background: #0a1528 }
+.day.today { background: #102b40; box-shadow: inset 0 0 0 1px #75e7f57a }
+.day time {
+  display: flex; align-items: center; justify-content: center; gap: 6px; width: fit-content; min-width: 26px;
+  color: #cbd8ee; line-height: 26px; margin: 0 0 6px auto; font-size: .83rem; font-weight: 750;
+}
+.day.outside time { color: #7e91af }
+.day.today time { border-radius: 20px; background: var(--sea); color: #061b2a; font-weight: 800 }
+.day time span, .choose-date, .markers, .day-agenda { display: none }
+.entries, .season-list { display: grid; gap: 4px; grid-template-columns: minmax(0,1fr) }
 .broadcast {
-  display: grid; align-content: start; gap: 5px; min-width: 0; border-radius: 12px;
-  font-size: .94rem; line-height: 1.35; letter-spacing: -.01em;
+  --accent: var(--episode);
+  display: flex; align-items: baseline; gap: 5px;
+  padding: 5px 7px; font-weight: 700; font-size: .78rem; line-height: 1.4;
+  background: #16364d; color: #d1effa; border-left: 3px solid var(--accent); border-radius: 5px;
 }
-.day .broadcast { margin-top: 14px }
-.broadcast .cover { border-radius: 11px; aspect-ratio: 4/5; width: 100%; margin-bottom: 5px }
-.broadcast time { font-size: .82rem; font-weight: 800; color: var(--sea); font-variant-numeric: tabular-nums }
-.broadcast strong { font-weight: 750; overflow-wrap: anywhere }
-.broadcast small { font-size: .8rem; color: var(--soft); font-weight: 650 }
-.broadcast .premiere { color: #ffcf86 }
-.broadcast:hover strong, .broadcast:focus-visible strong { color: var(--sea) }
-.broadcast:hover .cover { transform: translateY(-2px) }
-.premieres { margin-top: 46px; padding-top: 28px; border-top: 1px solid var(--line) }
-.season-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px,100%),1fr)); gap: 14px }
-.season-list .broadcast {
-  background: #101e35; border: 1px solid var(--line); grid-template-columns: 60px 1fr;
-  padding: 12px; align-content: center; column-gap: 16px;
-}
-.season-list .cover { grid-row: 1/3; margin: 0; align-self: center; aspect-ratio: 3/4; border-radius: 7px }
-.season-list time { color: #ffcf86 }
+.broadcast.premiere { --accent: var(--premiere); background: #403429; color: #ffe3b7 }
+.broadcast.finale { --accent: var(--finale); background: #302d50; color: #e1d8ff }
+.broadcast span { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+.broadcast b { font-size: .92em; flex: none; color: var(--accent); font-weight: 800 }
+.broadcast:hover, .broadcast:focus-visible { background: var(--accent); color: var(--ink) }
+.broadcast:is(:hover,:focus-visible) b { color: inherit }
+.broadcast:focus-visible { outline-offset: 1px }
+.calendar-message { padding: 13px 20px; font-size: .85rem; color: #cad8ed }
+.premieres { margin-top: 36px }
+.premieres .toolbar { margin-bottom: 14px }
+.premieres h2, .day-agenda h2 { font-size: 1.2rem }
+.season-list { grid-template-columns: repeat(auto-fill,minmax(min(340px,100%),1fr)); gap: 10px 25px }
+.season-list > div { display: grid; align-items: center; gap: 6px; grid-template-columns: 90px minmax(0,1fr) }
+.season-list time { color: #cdd9ee; font-weight: 650; font-size: .8rem }
+.calendar footer { margin-top: 36px }
 @media (max-width: 1100px) {
-  .day h3 { padding: 8px 4px 8px 8px; font-size: .8rem }
+  .day { padding: 5px }
+  .broadcast { padding-inline: 5px; font-size: .75rem }
+  .entries .broadcast { flex-wrap: wrap; gap: 1px 4px }
+  .broadcast span { max-width: 100% }
 }
-@media (max-width: 980px) {
-  .week { grid-template-columns: 1fr; gap: 0; background: #08152cde; border-radius: 14px; padding: 0 16px }
-  .day { display: grid; grid-template-columns: 140px 1fr; align-items: start; padding: 14px 0 }
-  .day + .day { border-top: 1px solid var(--line) }
-  .day h3 { padding: 0; background: none; border: 0; font-size: .92rem; justify-content: start; gap: 8px }
-  .day h3 time { order: -1 }
-  .quiet:not(.today) h3 { color: var(--soft) }
-  .quiet::after { content: "No episodes"; font-size: .8rem; color: var(--soft); align-self: center }
-  .day .broadcast {
-    margin: 0; grid-column: 2; grid-template-columns: 45px 1fr auto; column-gap: 12px;
-    align-items: center; grid-template-rows: 1fr auto;
-  }
-  .day .broadcast + .broadcast { margin-top: 16px }
-  .day .cover { margin: 0; grid-row: 1/3; border-radius: 7px; aspect-ratio: 3/4 }
-  .day .broadcast time { grid-area: 1/3/3; white-space: nowrap }
-  .day .broadcast strong { align-self: end }
-  .day .broadcast small { align-self: start }
+@media (max-width: 760px) {
+  .calendar { padding-top: calc(var(--bar) + 30px); background-position: 57% top }
+  .calendar .wrap { width: 92% }
+  .calendar-bar { flex-wrap: wrap; gap: 16px 6px }
+  .calendar-bar h1 { width: 100%; font-size: 1.8rem }
+  .calendar-controls button { min-height: 38px; padding-inline: 9px }
+  .calendar-key { gap: 6px 12px; font-size: .73rem; margin: 16px 0 }
+  .calendar-key span { gap: 5px }
+  .calendar-key i { width: 6px; height: 6px }
+  .monthly .day { min-height: 56px }
+  .monthly .day time { margin: 1px auto 3px }
+  .monthly .day.chosen { box-shadow: inset 0 0 0 2px var(--sea); background: #15314a }
+  .monthly .entries { display: none }
+  .choose-date { display: block; position: absolute; inset: 0; width: 100% }
+  .choose-date:focus-visible { outline-offset: -3px }
+  .markers { display: flex; gap: 3px; justify-content: center }
+  .markers i { width: 5px; height: 5px }
+  .monthly .day-agenda { display: grid; gap: 7px; padding: 16px; grid-template-columns: minmax(0,1fr) }
+  .day-agenda h2 { margin-bottom: 4px; font-size: 1rem }
+  .calendar-grid:not(.monthly) .weekdays, .calendar-grid:not(.monthly) .markers { display: none }
+  .calendar-grid:not(.monthly) .dates { grid-template-columns: 1fr; border-radius: 14px }
+  .calendar-grid:not(.monthly) .day { display: grid; grid-template-columns: 70px minmax(0,1fr); align-items: start; min-height: 54px; padding: 12px 9px; gap: 8px }
+  .calendar-grid:not(.monthly) .day time { padding-inline: 5px; margin: 3px 0 }
+  .day time span { display: inline }
+  .monthly time span { display: none }
+  .calendar .broadcast { padding: 9px; font-size: .84rem; flex-wrap: nowrap }
+  .calendar .broadcast span { white-space: normal; overflow-wrap: anywhere }
+  .premieres { margin-top: 24px }
 }
-@media (max-width: 720px) {
-  .calendar { padding-top: calc(var(--bar) + 55px); background-position: 54% top }
-  .calendar-intro { font-size: .86rem; margin: 10px 0 28px }
-  .calendar .toolbar { margin-bottom: 16px }
-  .day { grid-template-columns: 1fr; gap: 10px }
-  .day.quiet { grid-template-columns: 1fr auto; padding: 9px 0 }
-  .day .broadcast { grid-column: 1; font-size: .88rem }
-  .day .broadcast + .broadcast { margin-top: 4px }
-}
-@media (max-width: 560px) {
-  .calendar h1 { font-size: 2rem }
-  .week-toolbar h2 { font-size: 1rem }
-  .week-toolbar .this-week { padding-inline: 10px; font-size: .78rem }
-  .calendar .week-toolbar { gap: 6px }
-  .week { padding: 0 12px }
-  .day .broadcast { column-gap: 9px }
-  .day .broadcast time { font-size: .75rem }
+@media (max-width: 374px) {
+  .calendar-controls button { padding-inline: 6px; min-width: 32px; font-size: .78rem }
+  .calendar-key { column-gap: 8px; font-size: .67rem }
+  .calendar-key span { gap: 4px }
 }

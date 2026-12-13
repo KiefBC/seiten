@@ -4,27 +4,33 @@ use super::*;
 use crate::{Airtime, Broadcast, CalendarRange};
 use chrono::{DateTime, Days, NaiveDate, Weekday};
 
-const WEEK: &str = r#"query Week($page:Int!, $start:Int!, $end:Int!) {
-  Page(page:$page, perPage:50) {
+// One request usually covers the public week. Fetch more pages for busy
+// weeks, without multiplying the number of HTTP calls by every calendar row.
+const WEEK: &str = r#"query Week($a:Int!, $b:Int!, $c:Int!, $d:Int!, $start:Int!, $end:Int!) {
+  a:Page(page:$a,perPage:50) { ...Schedule }
+  b:Page(page:$b,perPage:50) { ...Schedule }
+  c:Page(page:$c,perPage:50) { ...Schedule }
+  d:Page(page:$d,perPage:50) { ...Schedule }
+}
+fragment Schedule on Page {
     pageInfo { hasNextPage }
     items:airingSchedules(airingAt_greater:$start,airingAt_lesser:$end,sort:[TIME,ID]) {
       episode airingAt
       media {
-        id type format isAdult status(version:2) title {english romaji native}
-        startDate {year} coverImage {large}
+        id type format isAdult status(version:2) episodes title {english romaji native}
+        startDate {year}
         relations {edges {relationType node {id type title {english romaji native} startDate {year}}}}
       }
     }
-  }
 }"#;
 
-const PREMIERES: &str = r#"query Premieres($page:Int!, $start:FuzzyDateInt!, $end:FuzzyDateInt!) {
-  Page(page:$page, perPage:50) {
+const PREMIERES: &str = r#"query Premieres($a:Int!, $start:FuzzyDateInt!, $end:FuzzyDateInt!) {
+  a:Page(page:$a, perPage:50) {
     pageInfo { hasNextPage }
     items:media(type:ANIME,format_in:[TV,TV_SHORT,ONA],isAdult:false,status:NOT_YET_RELEASED,
                 startDate_greater:$start,startDate_lesser:$end,sort:[START_DATE,ID]) {
       id type format isAdult status(version:2) title {english romaji native}
-      startDate {year month day} coverImage {large}
+      startDate {year month day}
       nextAiringEpisode {episode airingAt}
       relations {edges {relationType node {id type title {english romaji native} startDate {year}}}}
     }
@@ -54,12 +60,21 @@ async fn fetch(state: &AppState, range: CalendarRange, today: NaiveDate) -> Opti
         ),
     };
     let mut items = vec![];
-    for page in 1..=10 {
-        vars["page"] = json!(page);
+    let pages = if range == CalendarRange::Premieres {
+        &["a"][..]
+    } else {
+        &["a", "b", "c", "d"][..]
+    };
+    for first in (1..=12).step_by(pages.len()) {
+        for (index, name) in pages.iter().enumerate() {
+            vars[*name] = json!(first + index);
+        }
         let mut data = query(state, document, vars.clone()).await?;
-        items.append(data["Page"]["items"].as_array_mut()?);
-        if !data["Page"]["pageInfo"]["hasNextPage"].as_bool()? {
-            return Some(items);
+        for &name in pages {
+            items.append(data[name]["items"].as_array_mut()?);
+            if !data[name]["pageInfo"]["hasNextPage"].as_bool()? {
+                return Some(items);
+            }
         }
     }
     // Don't report a partial week as a complete calendar.
@@ -100,7 +115,47 @@ fn premiere(media: &Value) -> Option<Airtime> {
     .map(Airtime::Premiere)
 }
 
-fn broadcasts(items: &[Value], range: CalendarRange, library: &Inventory) -> Vec<Broadcast> {
+// AniList can split a TVDB season into parts, each numbered from one.
+// Keep the provider's episode count separate from the displayed TVDB number.
+fn numbering(id: u32, mappings: &[Ids]) -> (Option<u32>, u32, bool) {
+    let mut records = mappings.iter().filter(|row| row.anilist_id == Some(id));
+    let Some(record) = records.next() else {
+        return (None, 0, false);
+    };
+    let season = record.season.and_then(|s| s.tvdb);
+    if records.any(|row| {
+        row.tvdb_id != record.tvdb_id
+            || row.season.and_then(|s| s.tvdb) != season
+            || row.episode_offset.and_then(|o| o.tvdb) != record.episode_offset.and_then(|o| o.tvdb)
+    }) {
+        return (None, 0, false);
+    }
+    let Some(season) = season.filter(|s| *s >= 0) else {
+        return (None, 0, false);
+    };
+    let offset = record
+        .episode_offset
+        .and_then(|o| o.tvdb)
+        .unwrap_or(0)
+        .max(0);
+    let continues = record.tvdb_id.is_some()
+        && mappings.iter().any(|row| {
+            row.tvdb_id == record.tvdb_id
+                && row.season.and_then(|s| s.tvdb) == Some(season)
+                && row
+                    .episode_offset
+                    .and_then(|o| o.tvdb)
+                    .is_some_and(|n| n > offset)
+        });
+    (Some(season as u32), offset as u32, continues)
+}
+
+fn broadcasts(
+    items: &[Value],
+    range: CalendarRange,
+    library: &Inventory,
+    mappings: &[Ids],
+) -> Vec<Broadcast> {
     let mut seen = HashSet::new();
     items
         .iter()
@@ -126,15 +181,32 @@ fn broadcasts(items: &[Value], range: CalendarRange, library: &Inventory) -> Vec
             };
             let show = pick(media)?;
             let owner = series(media, library)?;
-            let number = match when {
-                Airtime::Episode { number, .. } => number,
-                Airtime::Premiere(_) => 1,
+            let (season, offset, continues) = numbering(show.id, mappings);
+            if season == Some(0)
+                || (offset > 0
+                    && (range == CalendarRange::Premieres || media["status"] != "RELEASING"))
+            {
+                return None;
+            }
+            let (when, finale, key) = match when {
+                Airtime::Episode { number, at } => {
+                    let finale = !continues && number > 1 && media["episodes"] == number;
+                    (
+                        Airtime::Episode {
+                            number: number.checked_add(offset)?,
+                            at,
+                        },
+                        finale,
+                        number,
+                    )
+                }
+                Airtime::Premiere(_) => (when, false, 1),
             };
-            seen.insert((show.id, number)).then(|| Broadcast {
+            seen.insert((show.id, key)).then(|| Broadcast {
                 id: show.id,
                 library_id: owner.key.clone(),
-                title: show.title,
-                image: show.image,
+                season,
+                finale,
                 when,
             })
         })
@@ -144,7 +216,7 @@ fn broadcasts(items: &[Value], range: CalendarRange, library: &Inventory) -> Vec
 pub async fn calendar(state: &AppState, range: CalendarRange) -> Result<Vec<Broadcast>> {
     let today = Utc::now().date_naive();
     if let CalendarRange::Week(day) = range {
-        if day.weekday() != Weekday::Mon || !(-14..=92).contains(&(day - today).num_days()) {
+        if day.weekday() != Weekday::Mon || !(-70..=134).contains(&(day - today).num_days()) {
             return Err(Error("Week outside the calendar range"));
         }
     }
@@ -152,6 +224,7 @@ pub async fn calendar(state: &AppState, range: CalendarRange) -> Result<Vec<Broa
     if library.is_empty() {
         return Ok(vec![]);
     }
+    let mappings = mappings(state).await;
     let mut cache = state.discovery.calendar.lock().await;
     cache.retain(|_, (until, _)| *until > Instant::now());
     if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(range) {
@@ -163,7 +236,7 @@ pub async fn calendar(state: &AppState, range: CalendarRange) -> Result<Vec<Broa
         .1
         .as_deref()
         .ok_or(Error("AniList schedule unavailable"))?;
-    Ok(broadcasts(items, range, &library))
+    Ok(broadcasts(items, range, &library, &mappings))
 }
 
 #[cfg(test)]
@@ -207,12 +280,54 @@ mod tests {
             entry(3, "RELEASING", 4),
             entry(1, "RELEASING", 0),
         ];
-        let events = broadcasts(&items, week, &vec![show]);
+        let events = broadcasts(&items, week, &vec![show], &[]);
         assert_eq!(events.len(), 3);
         assert!(events.iter().all(|b| b.library_id == "11"));
         assert!(matches!(events[0].when, Airtime::Episode { number: 4, .. }));
         assert!(matches!(events[1].when, Airtime::Episode { number: 5, .. }));
         assert!(matches!(events[2].when, Airtime::Episode { number: 1, .. }));
+    }
+
+    #[test]
+    fn season_labels_use_tvdb_offsets_and_only_mark_known_finales() {
+        let mappings = serde_json::from_value::<Vec<Ids>>(json!([
+            {"anilist_id":1,"tvdb_id":42,"season":{"tvdb":3}},
+            {"anilist_id":2,"tvdb_id":42,"season":{"tvdb":3},"episode_offset":{"tvdb":12}},
+            {"anilist_id":3,"tvdb_id":42,"season":{"tvdb":0}}
+        ]))
+        .unwrap();
+        let mut show = owned("11", 1);
+        show.meta.ids.extend([2, 3, 4]);
+        let entry = |id, n| {
+            let mut media = anime(id, "RELEASING");
+            media["episodes"] = json!(12);
+            json!({"airingAt":1798876800,"episode":n,"media":media})
+        };
+        let mut unknown = entry(4, 12);
+        unknown["media"]["episodes"] = Value::Null;
+        let week = CalendarRange::Week(NaiveDate::from_ymd_opt(2026, 12, 28).unwrap());
+        let items = [
+            entry(1, 12),
+            entry(2, 1),
+            entry(2, 12),
+            entry(3, 1),
+            unknown,
+        ];
+        let events = broadcasts(&items, week, &vec![show], &mappings);
+        assert_eq!(events.len(), 4);
+        assert!(!events[0].finale);
+        assert_eq!(events[1].season, Some(3));
+        assert!(matches!(
+            events[1].when,
+            Airtime::Episode { number: 13, .. }
+        ));
+        assert!(matches!(
+            events[2].when,
+            Airtime::Episode { number: 24, .. }
+        ));
+        assert!(events[2].finale);
+        assert!(!events[3].finale);
+        assert_eq!(events[3].season, None);
     }
 
     #[test]
@@ -244,6 +359,7 @@ mod tests {
                 std::slice::from_ref(show),
                 CalendarRange::Premieres,
                 library,
+                &[],
             )
         };
         let library = vec![owned("11", 1)];
