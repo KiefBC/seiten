@@ -46,8 +46,6 @@
             cargo-watch
             wasmBindgenCli # generates JS<->WASM glue from the frontend .wasm;
             # pinned to 0.2.106 to match the wasm-bindgen crate (see let-binding above).
-            tailwindcss_4 # v4 standalone CLI (nixpkgs `tailwindcss` is still v3);
-            # cargo-leptos invokes it on PATH. Loads daisyUI via @plugin "./daisyui.mjs".
             binaryen # wasm-opt, used by cargo-leptos release builds
             nodejs # Playwright e2e
 

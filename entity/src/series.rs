@@ -15,7 +15,7 @@ pub struct Model {
     #[sea_orm(has_many)]
     pub episodes: HasMany<super::episode::Entity>,
     // AniDB fields
-    pub anidb_id: Option<i32>, // Anime ID from AniDB
+    pub anidb_id: Option<i32>,      // Anime ID from AniDB
     pub anime_type: Option<String>, // TV Series, Movie, OVA, etc.
     pub episode_count: Option<i32>,
     pub start_date: Option<NaiveDate>,

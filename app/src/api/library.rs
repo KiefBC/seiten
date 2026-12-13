@@ -1,0 +1,393 @@
+use std::collections::{HashMap, HashSet};
+
+use chrono::Local;
+use entity::{episode, plex_show, series};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, Set, TransactionTrait,
+};
+
+use super::{
+    anidb, animefillerlist as afl,
+    matching::{self, Catalog},
+    plex::{Item, Plex},
+    Error, Result,
+};
+use crate::{AppState, Episode, EpisodeType, Job, Library, Summary};
+
+const REMOVED: Error = Error("Series changed or no longer available. Refresh the library.");
+const BUSY: Error = Error("Another library operation is in progress. Try again when it finishes.");
+
+fn inventory(row: &plex_show::Model) -> Result<Vec<Item>> {
+    serde_json::from_str(&row.episodes)
+        .map_err(|_| Error("The saved Plex inventory is unreadable. Sync Plex again."))
+}
+
+fn canon(episodes: &[Episode]) -> usize {
+    episodes
+        .iter()
+        .filter(|e| e.kind.group() == EpisodeType::Canon)
+        .count()
+}
+
+pub async fn library(state: &AppState) -> Result<Library> {
+    let tx = state.db.begin().await?;
+    let shows = plex_show::Entity::find().all(&tx).await?;
+    let guides = series::Entity::find().all(&tx).await?;
+    let rows = episode::Entity::find().all(&tx).await?;
+    tx.commit().await?;
+    let mut episodes = HashMap::<_, Vec<Episode>>::new();
+    for row in rows {
+        episodes
+            .entry(row.show_id)
+            .or_default()
+            .push(matching::guide_episode(&row));
+    }
+    let mut saved = HashMap::new();
+    let mut summaries = vec![];
+    for guide in guides {
+        let list = episodes.remove(&guide.id).unwrap_or_default();
+        summaries.push(Summary {
+            id: format!("guide:{}", guide.slug),
+            title: guide.title,
+            year: guide.start_date.map(|d| chrono::Datelike::year(&d)),
+            poster: false,
+            slug: Some(guide.slug.clone()),
+            total: list.len(),
+            canon: canon(&list),
+            plex: false,
+        });
+        saved.insert(guide.slug, list);
+    }
+    let synced = shows
+        .first()
+        .map(|s| s.synced_at.format("%b %-d, %H:%M").to_string());
+    for row in shows {
+        let items = inventory(&row)?;
+        let count = row
+            .slug
+            .as_ref()
+            .and_then(|s| saved.get(s))
+            .map_or(0, |g| canon(&matching::classify(&items, g)));
+        summaries.push(Summary {
+            id: row.rating_key,
+            title: row.title,
+            year: row.year,
+            poster: row.poster.is_some(),
+            slug: row.slug,
+            total: items.len(),
+            canon: count,
+            plex: true,
+        });
+    }
+    summaries.sort_by_cached_key(|s| s.title.to_lowercase());
+    Ok(Library {
+        shows: summaries,
+        configured: Plex::configured(&state.http).is_ok(),
+        synced,
+        job: state.job.lock().await.clone(),
+    })
+}
+
+async fn episodes(state: &AppState, slug: Option<&str>) -> Result<Vec<Episode>> {
+    let Some(slug) = slug else { return Ok(vec![]) };
+    let guide = series::Entity::find()
+        .filter(series::Column::Slug.eq(slug))
+        .one(&state.db)
+        .await?
+        .ok_or(REMOVED)?;
+    Ok(episode::Entity::find()
+        .filter(episode::Column::ShowId.eq(guide.id))
+        .order_by_asc(episode::Column::EpisodeNum)
+        .all(&state.db)
+        .await?
+        .iter()
+        .map(matching::guide_episode)
+        .collect())
+}
+
+pub async fn detail(state: &AppState, id: &str) -> Result<Vec<Episode>> {
+    if let Some(key) = id.strip_prefix("guide:") {
+        return episodes(state, Some(key)).await;
+    }
+    let row = plex_show::Entity::find_by_id(id)
+        .one(&state.db)
+        .await?
+        .ok_or(REMOVED)?;
+    let guide = episodes(state, row.slug.as_deref()).await?;
+    Ok(matching::classify(&inventory(&row)?, &guide))
+}
+
+async fn refresh(state: &AppState, catalog: &Catalog, key: &str) -> Result<series::Model> {
+    let guide = afl::download(state, key).await?;
+    let id = catalog.aid(&guide.title);
+    let show = afl::save(&state.db, key, guide, id).await?;
+    if anidb::enrich(state, &show).await.is_err() {
+        eprintln!("Optional AniDB metadata unavailable for {}", show.slug);
+    }
+    Ok(show)
+}
+
+async fn titles(state: &AppState) -> Result<Catalog> {
+    let _ready = state.refresh.lock().await;
+    Ok(anidb::catalog(&state.db).await?)
+}
+
+pub async fn import(state: &AppState, input: &str, show: Option<String>) -> Result<String> {
+    let _guard = state.writer.try_lock().map_err(|_| BUSY)?;
+    let key = afl::slug(input)?;
+    let existing = match show {
+        Some(id) => Some(
+            plex_show::Entity::find_by_id(id)
+                .one(&state.db)
+                .await?
+                .ok_or(REMOVED)?,
+        ),
+        None => None,
+    };
+    let cached = if existing.is_some() {
+        series::Entity::find()
+            .filter(series::Column::Slug.eq(key))
+            .one(&state.db)
+            .await?
+    } else {
+        None
+    };
+    let guide = match cached {
+        Some(guide) => guide,
+        None => refresh(state, &titles(state).await?, key).await?,
+    };
+    if let Some(row) = existing {
+        let mut active: plex_show::ActiveModel = row.into();
+        active.slug = Set(Some(key.into()));
+        active.pinned = Set(true);
+        active.update(&state.db).await?;
+    }
+    Ok(format!(
+        "Saved {} with {} episodes.",
+        guide.title,
+        guide.episode_count.unwrap_or_default()
+    ))
+}
+
+pub async fn start(state: AppState) -> Result<Job> {
+    let permit = state.writer.clone().try_lock_owned().map_err(|_| BUSY)?;
+    let plex = Plex::configured(&state.http)?;
+    let job = Job {
+        running: true,
+        error: false,
+        message: "Connecting to Plex…".into(),
+    };
+    *state.job.lock().await = job.clone();
+    let status = state.job.clone();
+    tokio::spawn(async move {
+        let _permit = permit;
+        let result = tokio::spawn(async move { sync(&state, plex).await }).await;
+        *status.lock().await = match result {
+            Ok(Ok(message)) => Job {
+                message,
+                ..Default::default()
+            },
+            Ok(Err(e)) => Job {
+                message: e.0.into(),
+                error: true,
+                running: false,
+            },
+            Err(_) => Job {
+                message: "Sync stopped unexpectedly. Try again.".into(),
+                error: true,
+                running: false,
+            },
+        };
+    });
+    Ok(job)
+}
+
+async fn sync(state: &AppState, plex: Plex) -> Result<String> {
+    let machine = plex.machine().await?;
+    let selected: Vec<_> = std::env::var("PLEX_LIBRARIES")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .collect();
+    let sections = plex.sections(&selected).await?;
+    state.job.lock().await.message = "Looking up anime titles…".into();
+    let mut catalog = titles(state).await?;
+    let existing = series::Entity::find().all(&state.db).await?;
+    let mut cached = HashMap::new();
+    for show in existing {
+        catalog.add_guide(&show.title, show.slug.clone());
+        cached.insert(show.slug.clone(), show);
+    }
+    let directory = afl::directory(state).await;
+    let offline = directory.is_err();
+    for (title, slug) in directory.unwrap_or_default() {
+        catalog.add_guide(&title, slug);
+    }
+    let old: HashMap<_, _> = plex_show::Entity::find()
+        .filter(plex_show::Column::Machine.eq(&machine))
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(|row| (row.rating_key.clone(), row))
+        .collect();
+    let mut pending = Vec::new();
+    for section in sections {
+        let dedicated = !selected.is_empty() || section.title.to_lowercase().contains("anime");
+        for show in plex.shows(&section).await? {
+            if show.title.trim().is_empty() {
+                return Err(Error("Plex returned a show without a title."));
+            }
+            let prior = old
+                .get(&show.rating_key)
+                .filter(|p| p.title == show.title && p.year == show.year);
+            let pinned = prior.is_some_and(|p| p.pinned);
+            let slug = if pinned {
+                prior.and_then(|p| p.slug.clone())
+            } else {
+                catalog
+                    .resolve(&show.title, show.year)
+                    .or_else(|| {
+                        show.original_title
+                            .as_deref()
+                            .and_then(|s| catalog.resolve(s, show.year))
+                    })
+                    .or_else(|| prior.and_then(|p| p.slug.clone()))
+            };
+            // Plex may return only a subset of genres for a show in the library listing.
+            let animation_library = section.title.eq_ignore_ascii_case("animation");
+            let animated = animation_library
+                || show
+                    .genres
+                    .iter()
+                    .any(|g| g.tag.eq_ignore_ascii_case("animation"));
+            let japanese = show
+                .countries
+                .iter()
+                .any(|c| c.tag.eq_ignore_ascii_case("Japan"));
+            if dedicated
+                || (animated && japanese)
+                || slug.is_some()
+                || show
+                    .genres
+                    .iter()
+                    .any(|g| g.tag.eq_ignore_ascii_case("anime"))
+                || ((animation_library || (animated && show.countries.is_empty()))
+                    && catalog.aid(&show.title).is_some())
+                || (offline && prior.is_some())
+            {
+                pending.push((section.key.clone(), show, slug, pinned));
+            }
+        }
+    }
+    let total = pending.len();
+    if total == 0 && offline {
+        return Err(Error(
+            "No anime found while AnimeFillerList was offline. Check PLEX_LIBRARIES.",
+        ));
+    }
+    let mut rows = vec![];
+    let mut tried = HashSet::new();
+    let mut failures = 0;
+    let mut matched = 0;
+    let now = Local::now();
+    for (i, (section, show, mut slug, pinned)) in pending.into_iter().enumerate() {
+        state.job.lock().await.message = format!("Syncing {} of {total} · {}", i + 1, show.title);
+        let items = plex.episodes(&show.rating_key).await?;
+        if let Some(key) = &slug {
+            let fresh = cached
+                .get(key)
+                .and_then(|s| s.last_fetched)
+                .is_some_and(|date| (now - date).num_hours() < 24);
+            if !fresh && tried.insert(key.clone()) {
+                match refresh(state, &catalog, key).await {
+                    Ok(guide) => {
+                        cached.insert(key.clone(), guide);
+                    }
+                    Err(e) => {
+                        failures += 1;
+                        eprintln!("Guide {key}: {}", e.0);
+                    }
+                }
+            }
+            if cached.contains_key(key) {
+                matched += 1;
+            } else {
+                slug = None;
+            }
+        }
+        rows.push(plex_show::ActiveModel {
+            rating_key: Set(show.rating_key),
+            section: Set(section),
+            machine: Set(machine.clone()),
+            title: Set(show.title),
+            year: Set(show.year),
+            poster: Set(show.thumb),
+            slug: Set(slug),
+            pinned: Set(pinned),
+            episodes: Set(
+                serde_json::to_string(&items).map_err(|_| Error("Could not save episodes."))?
+            ),
+            synced_at: Set(now),
+        });
+    }
+    let tx = state.db.begin().await?;
+    plex_show::Entity::delete_many().exec(&tx).await?;
+    for chunk in rows.chunks(100) {
+        plex_show::Entity::insert_many(chunk.to_vec())
+            .exec(&tx)
+            .await?;
+    }
+    tx.commit().await?;
+    let mut message = format!("Synced {total} series · {matched} matched to guides.");
+    if total == 0 {
+        message.push_str(" Check your Plex library selection.");
+    }
+    if offline {
+        message.push_str(" AnimeFillerList directory unavailable. Used saved matches.");
+    }
+    if failures > 0 {
+        message.push_str(&format!(" {failures} guides could not refresh."));
+    }
+    Ok(message)
+}
+
+pub async fn playlist(state: &AppState, id: &str) -> Result<String> {
+    let _guard = state.writer.try_lock().map_err(|_| BUSY)?;
+    let row = plex_show::Entity::find_by_id(id)
+        .one(&state.db)
+        .await?
+        .ok_or(REMOVED)?;
+    let plex = Plex::configured(&state.http)?;
+    if plex.machine().await? != row.machine {
+        return Err(Error(
+            "The Plex server has changed. Sync your library first.",
+        ));
+    }
+    let items = inventory(&row)?;
+    let live = plex.episodes(id).await?;
+    let identity = |e: &Item| {
+        (
+            e.rating_key.clone(),
+            e.parent_index,
+            e.index,
+            e.originally_available_at,
+            e.title.clone(),
+        )
+    };
+    if !live.iter().map(identity).eq(items.iter().map(identity)) {
+        return Err(Error(
+            "The Plex episode list has changed. Sync your library first.",
+        ));
+    }
+    let guide = episodes(state, row.slug.as_deref()).await?;
+    let classified = matching::classify(&items, &guide);
+    let keys: Vec<_> = items
+        .iter()
+        .zip(classified)
+        .filter(|(_, e)| e.kind.group() == EpisodeType::Canon)
+        .map(|(i, _)| i.rating_key.as_str())
+        .collect();
+    plex.playlist(&row.machine, &row.title, &keys).await
+}

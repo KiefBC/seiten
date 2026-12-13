@@ -1,33 +1,23 @@
-pub mod fuzzy;
-
-use std::collections::HashMap;
-
 use chrono::NaiveDate;
-use leptos::logging::log;
 use leptos::prelude::*;
-use sea_orm::ActiveValue::Set;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, Condition, DatabaseConnection, DbErr, EntityTrait, QueryFilter,
-    QueryOrder,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, Set,
+    TransactionTrait,
 };
 use serde::Deserialize;
-use uuid::Uuid;
+use std::collections::HashMap;
 
-use ::entity::{anidb_title, episode, prelude::*, series};
+use ::entity::{episode, prelude::*, series};
 
-use crate::api::anidb::fuzzy::normalize_title;
-use crate::{AniDBEpisodeData, AniDBSeriesData, AppState};
+use crate::AppState;
 
 /// Root anime element from AniDB HTTP API response
 #[derive(Debug, Deserialize)]
 struct AnimeXML {
     #[serde(rename = "@id")]
     id: i32,
-    #[serde(rename = "@restricted")]
-    restricted: Option<String>,
     #[serde(rename = "type")]
     anime_type: Option<String>,
-    episodecount: Option<i32>,
     startdate: Option<String>,
     enddate: Option<String>,
     titles: Option<TitlesXML>,
@@ -46,10 +36,8 @@ struct TitlesXML {
 /// Single title element with language and type attributes
 #[derive(Debug, Deserialize)]
 struct TitleXML {
-    #[serde(rename = "@xml:lang")]
+    #[serde(rename = "@lang", alias = "@xml:lang")]
     lang: String,
-    #[serde(rename = "@type")]
-    title_type: String,
     #[serde(rename = "$text")]
     value: String,
 }
@@ -66,13 +54,11 @@ struct EpisodesXML {
 struct EpisodeXML {
     #[serde(rename = "@id")]
     id: i32,
-    #[serde(rename = "@update")]
-    update: String,
     epno: EpisodeNumXML,
     length: Option<i32>,
     airdate: Option<String>,
     #[serde(rename = "title", default)]
-    titles: Vec<EpisodeTitleXML>,
+    titles: Vec<TitleXML>,
     summary: Option<String>,
     resources: Option<ResourcesXML>,
 }
@@ -82,15 +68,6 @@ struct EpisodeXML {
 struct EpisodeNumXML {
     #[serde(rename = "@type")]
     epno_type: i32,
-    #[serde(rename = "$text")]
-    value: String,
-}
-
-/// Episode title with language attribute
-#[derive(Debug, Deserialize)]
-struct EpisodeTitleXML {
-    #[serde(rename = "@xml:lang")]
-    lang: String,
     #[serde(rename = "$text")]
     value: String,
 }
@@ -116,362 +93,159 @@ struct ExternalEntityXML {
     identifier: Option<String>,
 }
 
-/// AniDB error response
-#[derive(Debug, Deserialize)]
-struct AniDBErrorXML {
-    #[serde(rename = "$text")]
-    message: String,
+pub fn normalize_title(title: &str) -> String {
+    title
+        .to_lowercase()
+        .replace('×', "x")
+        .replace(['’', '\''], "")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
-/// A simple struct representing a title entry for fuzzy matching.
-/// Contains only the fields needed for matching, avoiding ORM overhead.
-#[derive(Debug, Clone)]
-pub struct TitleEntry {
-    pub anime_id: i32,
-    pub title: String,
-    pub normalized_title: String,
-    pub title_type: anidb_title::TitleType,
-    pub language: String,
-}
-
-impl From<anidb_title::Model> for TitleEntry {
-    fn from(t: anidb_title::Model) -> Self {
-        TitleEntry {
-            anime_id: t.anime_id,
-            title: t.title,
-            normalized_title: t.normalized_title,
-            title_type: t.title_type,
-            language: t.language,
+pub(super) async fn catalog(db: &DatabaseConnection) -> Result<super::matching::Catalog, DbErr> {
+    use ::entity::anidb_title::Column;
+    use sea_orm::QuerySelect;
+    let mut catalog = super::matching::Catalog::default();
+    let titles = AnidbTitle::find()
+        .select_only()
+        .columns([Column::AnimeId, Column::Title, Column::TitleType])
+        .into_tuple::<(i32, String, TitleType)>()
+        .all(db)
+        .await?;
+    for (id, name, kind) in titles {
+        if kind == TitleType::Short {
+            catalog.add_short(&name, id);
+        } else {
+            catalog.add_title(&name, id);
         }
     }
+    Ok(catalog)
 }
 
-/// Fetches and parses a series from the AniDB HTTP API.
-pub async fn fetch_series(anidb_id: &str) -> Result<AniDBSeriesData, ServerFnError> {
-    if anidb_id.trim().is_empty() {
-        log!("Cannot scrape AniDB: ID is empty");
-        return Err(ServerFnError::ServerError(
-            "AniDB ID cannot be empty".to_string(),
-        ));
-    }
-
-    let body = fetch_anime_xml(anidb_id).await?;
-
-    let series_data = parse_anidb_xml(&body)?;
-    log!(
-        "[anidb] parsed '{}' ({} bytes, {} episodes)",
-        series_data.title_main,
-        body.len(),
-        series_data.episodes.len()
-    );
-
-    Ok(series_data)
-}
-
-/// Enriches a series and its episodes with metadata from AniDB.
-/// Fetches data from AniDB API and updates the database records.
-pub async fn enrich_series_with_anidb(series_id: Uuid) -> Result<(u64, u64), ServerFnError> {
-    let state = expect_context::<AppState>();
-
-    let series = match Series::find_by_id(series_id).one(&state.db).await? {
-        Some(s) => s,
-        None => {
-            return Err(ServerFnError::ServerError(format!(
-                "Series not found: {}",
-                series_id
-            )))
-        }
+pub(super) async fn enrich(state: &AppState, show: &series::Model) -> Result<(), ServerFnError> {
+    let Some(aid) = show.anidb_id else {
+        return Ok(());
     };
-
-    let anidb_id = match series.anidb_id {
-        Some(id) => id,
-        None => {
-            return Err(ServerFnError::ServerError(format!(
-                "Series '{}' has no AniDB ID - cannot enrich",
-                series.slug
-            )))
-        }
-    };
-
-    log!("[anidb] enriching '{}' (aid={})", series.slug, anidb_id);
-
-    let anidb_data = fetch_series(&anidb_id.to_string()).await?;
-
-    let updated_series = update_series_from_anidb(&state.db, series_id, &anidb_data).await?;
-    log!(
-        "[db] series enriched: type={}, episodes={}",
-        updated_series.anime_type.as_deref().unwrap_or("?"),
-        updated_series
-            .episode_count
-            .map_or("?".to_string(), |c| c.to_string())
-    );
-
-    let (updated, unmatched) =
-        update_episodes_from_anidb(&state.db, series_id, &anidb_data.episodes).await?;
-
-    log!(
-        "[db] episodes enriched: {} updated, {} unmatched",
-        updated,
-        unmatched
-    );
-
-    Ok((updated, unmatched))
-}
-
-/// Fetches raw anime XML from the AniDB HTTP API.
-async fn fetch_anime_xml(aid: &str) -> Result<String, ServerFnError> {
-    let client_id = std::env::var("ANIDB_CLIENT_ID")?;
-    let client_version = std::env::var("ANIDB_CLIENT_VERSION")?;
-
-    let url = format!(
-        "http://api.anidb.net:9001/httpapi?client={}&clientver={}&protover=1&request=anime&aid={}",
-        client_id, client_version, aid
-    );
-    log!("[anidb] GET {}", url);
-
-    let state = expect_context::<AppState>();
-    let xml = state.http.get(&url).send().await?.text().await?;
-
-    Ok(xml)
-}
-
-/// Parses AniDB XML response into AniDBSeriesData
-fn parse_anidb_xml(xml: &str) -> Result<AniDBSeriesData, ServerFnError> {
-    if xml.contains("<error>") {
-        if let Ok(e) = quick_xml::de::from_str::<AniDBErrorXML>(xml) {
-            return Err(ServerFnError::ServerError(format!(
-                "AniDB API error: {}",
-                e.message
-            )));
-        }
+    let client = std::env::var("ANIDB_CLIENT_ID").unwrap_or_default();
+    if client.trim().is_empty() || show.anime_type.is_some() {
+        return Ok(());
     }
+    let version = std::env::var("ANIDB_CLIENT_VERSION").unwrap_or_else(|_| "1".into());
+    let mut gate = state.anidb_requests.lock().await;
+    tokio::time::sleep_until(*gate).await;
+    let response = state
+        .http
+        .get("http://api.anidb.net:9001/httpapi")
+        .query(&[
+            ("client", client.as_str()),
+            ("clientver", &version),
+            ("protover", "1"),
+            ("request", "anime"),
+            ("aid", &aid.to_string()),
+        ])
+        .send()
+        .await;
+    *gate = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    drop(gate);
+    let xml = response?.error_for_status()?.text().await?;
+    let data = parse_anidb_xml(&xml)?;
+    if data.id != aid {
+        return Err(ServerFnError::ServerError("Unexpected AniDB ID".into()));
+    }
+    let tx = state.db.begin().await?;
+    let mut series: series::ActiveModel = show.clone().into();
+    series.anime_type = Set(data.anime_type);
+    series.start_date = Set(date(data.startdate));
+    series.end_date = Set(date(data.enddate));
+    series.title_ja = Set(data.titles.and_then(|titles| japanese(&titles.titles)));
+    series.description = Set(data.description);
+    series.official_url = Set(data.url);
+    series.update(&tx).await?;
 
-    let anime: AnimeXML = quick_xml::de::from_str(xml)?;
-
-    let (title_main, title_ja, title_en) = extract_titles(&anime.titles);
-
-    let start_date = anime
-        .startdate
-        .as_ref()
-        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
-
-    let end_date = anime
-        .enddate
-        .as_ref()
-        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
-
-    // Filter to regular episodes only (type=1)
-    let episodes: Vec<AniDBEpisodeData> = anime
-        .episodes
-        .map(|eps| {
-            eps.episodes
+    let mut by_number = regular_episodes(data.episodes);
+    let rows = Episode::find()
+        .filter(episode::Column::ShowId.eq(show.id))
+        .all(&tx)
+        .await?;
+    for ep in rows {
+        let Some(metadata) = by_number.remove(&ep.episode_num) else {
+            continue;
+        };
+        let airdate = date(metadata.airdate);
+        if matches!((ep.airdate,airdate), (Some(a),Some(b)) if a!=b) {
+            continue;
+        }
+        let mut row: episode::ActiveModel = ep.into();
+        row.anidb_id = Set(Some(metadata.id));
+        row.title_ja = Set(japanese(&metadata.titles));
+        if airdate.is_some() {
+            row.airdate = Set(airdate);
+        }
+        row.length = Set(metadata.length);
+        row.summary = Set(metadata.summary);
+        row.crunchyroll_id = Set(metadata.resources.and_then(|r| {
+            r.resources
                 .into_iter()
-                .filter(|ep| ep.epno.epno_type == 1) // Only regular episodes
-                .filter_map(|ep| parse_episode_xml(ep).ok())
-                .collect()
-        })
-        .unwrap_or_default();
-
-    Ok(AniDBSeriesData::new(
-        anime.id,
-        anime.restricted.as_deref() == Some("true"),
-        anime.anime_type.as_deref().unwrap_or("Unknown"),
-        anime.episodecount,
-        &episodes,
-        start_date,
-        end_date,
-        &title_main,
-        title_ja.as_deref(),
-        title_en.as_deref(),
-        anime.description.as_deref(),
-        anime.url.as_deref(),
-    ))
+                .find(|r| r.resource_type == 28)?
+                .externalentity?
+                .identifier
+        }));
+        row.update(&tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
-/// Extracts prioritized titles from AniDB title list.
-fn extract_titles(titles_opt: &Option<TitlesXML>) -> (String, Option<String>, Option<String>) {
-    let titles = match titles_opt {
-        Some(t) => &t.titles,
-        None => return ("Unknown".to_string(), None, None),
-    };
+fn date(value: Option<String>) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(&value?, "%Y-%m-%d").ok()
+}
 
-    let main_title = titles
-        .iter()
-        .find(|t| t.title_type == "main")
-        .map(|t| t.value.clone())
-        .unwrap_or_else(|| "Unknown".to_string());
-
-    let title_ja = titles
+fn japanese(titles: &[TitleXML]) -> Option<String> {
+    titles
         .iter()
         .find(|t| t.lang == "ja")
         .or_else(|| titles.iter().find(|t| t.lang == "x-jat"))
-        .map(|t| t.value.clone());
-
-    let title_en = titles
-        .iter()
-        .find(|t| t.lang == "en")
-        .map(|t| t.value.clone());
-
-    (main_title, title_ja, title_en)
+        .map(|t| t.value.clone())
 }
 
-/// Parses a single episode from XML into AniDBEpisodeData
-fn parse_episode_xml(ep: EpisodeXML) -> Result<AniDBEpisodeData, ServerFnError> {
-    let update_date = NaiveDate::parse_from_str(&ep.update, "%Y-%m-%d")?;
-
-    let episode_num: i32 = ep.epno.value.trim().parse().unwrap_or(0);
-
-    let airdate = ep
-        .airdate
-        .as_ref()
-        .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
-
-    let title_ja = ep
-        .titles
-        .iter()
-        .find(|t| t.lang == "ja" || t.lang == "x-jat")
-        .map(|t| t.value.clone());
-    let title_en = ep
-        .titles
-        .iter()
-        .find(|t| t.lang == "en")
-        .map(|t| t.value.clone());
-
-    let crunchyroll_id = ep.resources.and_then(|res| {
-        res.resources
-            .into_iter()
-            .find(|r| r.resource_type == 28)
-            .and_then(|r| r.externalentity)
-            .and_then(|e| e.identifier)
-    });
-
-    Ok(AniDBEpisodeData::new(
-        ep.id,
-        update_date,
-        episode_num,
-        ep.epno.epno_type,
-        ep.length,
-        airdate,
-        title_ja.as_deref(),
-        title_en.as_deref(),
-        ep.summary.as_deref(),
-        crunchyroll_id.as_deref(),
-    ))
+fn regular_episodes(data: Option<EpisodesXML>) -> HashMap<i32, EpisodeXML> {
+    data.into_iter()
+        .flat_map(|d| d.episodes)
+        .filter(|ep| ep.epno.epno_type == 1)
+        .filter_map(|ep| {
+            Some((
+                ep.epno
+                    .value
+                    .trim()
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|n| *n > 0)?,
+                ep,
+            ))
+        })
+        .collect()
 }
 
-/// Fetch all titles from the anidb_titles table.
-async fn get_all_titles(db: &DatabaseConnection) -> Result<Vec<TitleEntry>, DbErr> {
-    Ok(anidb_title::Entity::find()
-        .all(db)
-        .await?
-        .into_iter()
-        .map(TitleEntry::from)
-        .collect())
+fn parse_anidb_xml(xml: &str) -> Result<AnimeXML, ServerFnError> {
+    Ok(quick_xml::de::from_str(xml)?)
 }
 
-/// Fetch English and romanized Japanese titles (lang: "en", "x-jat").
-async fn get_english_titles(db: &DatabaseConnection) -> Result<Vec<TitleEntry>, DbErr> {
-    Ok(anidb_title::Entity::find()
-        .filter(
-            Condition::any()
-                .add(anidb_title::Column::Language.eq("en"))
-                .add(anidb_title::Column::Language.eq("x-jat")),
-        )
-        .all(db)
-        .await?
-        .into_iter()
-        .map(TitleEntry::from)
-        .collect())
-}
-
-/// Find an anime_id by exact title match (case-insensitive).
-/// Returns the first matching anime_id, or None if not found.
-async fn find_anime_id_by_exact_title(
-    db: &DatabaseConnection,
-    title: &str,
-) -> Result<Option<i32>, DbErr> {
-    let normalized_query = normalize_title(title);
-
-    // Use raw SQL with LOWER() for SQLite compatibility
-    let result = anidb_title::Entity::find()
-        .filter(anidb_title::Column::NormalizedTitle.eq(&normalized_query))
-        .one(db)
-        .await?;
-
-    Ok(result.map(|t| t.anime_id))
-}
-
-/// Update a series row with metadata from AniDB.
-/// Updates anime_type, episode_count, dates, Japanese title, description, and URL.
-async fn update_series_from_anidb(
-    db: &DatabaseConnection,
-    id: Uuid,
-    data: &AniDBSeriesData,
-) -> Result<series::Model, DbErr> {
-    let existing = Series::find_by_id(id)
-        .one(db)
-        .await?
-        .ok_or_else(|| DbErr::RecordNotFound(format!("Series not found: {}", id)))?;
-
-    let mut active_model: series::ActiveModel = existing.into();
-
-    active_model.anidb_id = Set(Some(data.id));
-    active_model.anime_type = Set(Some(data.anime_type.clone()));
-    active_model.episode_count = Set(data.episode_count);
-    active_model.start_date = Set(data.start_date);
-    active_model.end_date = Set(data.end_date);
-    active_model.title_ja = Set(data.title_ja.clone());
-    active_model.description = Set(data.description.clone());
-    active_model.official_url = Set(data.url.clone());
-    active_model.last_fetched = Set(Some(chrono::Local::now()));
-
-    active_model.update(db).await
-}
-
-/// Update episode rows with metadata from AniDB, matching on episode number.
-/// Returns (updated, unmatched) counts.
-async fn update_episodes_from_anidb(
-    db: &DatabaseConnection,
-    show_id: Uuid,
-    anidb_episodes: &[AniDBEpisodeData],
-) -> Result<(u64, u64), DbErr> {
-    let anidb_map: HashMap<i32, &AniDBEpisodeData> =
-        anidb_episodes.iter().map(|ep| (ep.epno, ep)).collect();
-
-    let episodes = find_episodes_by_series(db, show_id).await?;
-
-    let mut updated_count = 0u64;
-    let mut unmatched_count = 0u64;
-
-    for ep in episodes {
-        if let Some(anidb_ep) = anidb_map.get(&ep.episode_num) {
-            let mut active_model: episode::ActiveModel = ep.into();
-
-            active_model.anidb_id = Set(Some(anidb_ep.id));
-            active_model.title_ja = Set(anidb_ep.title_ja.clone());
-            active_model.airdate = Set(anidb_ep.airdate);
-            active_model.length = Set(anidb_ep.length);
-            active_model.summary = Set(anidb_ep.summary.clone());
-            active_model.crunchyroll_id = Set(anidb_ep.crunchyroll_id.clone());
-
-            active_model.update(db).await?;
-            updated_count += 1;
-        } else {
-            unmatched_count += 1;
-        }
-    }
-
-    Ok((updated_count, unmatched_count))
-}
-
-/// Find all episodes for a given series, ordered by episode number.
-async fn find_episodes_by_series(
-    db: &DatabaseConnection,
-    show_id: Uuid,
-) -> Result<Vec<episode::Model>, DbErr> {
-    Episode::find()
-        .filter(episode::Column::ShowId.eq(show_id))
-        .order_by_asc(episode::Column::EpisodeNum)
-        .all(db)
-        .await
+#[test]
+fn parses_metadata_and_excludes_specials() {
+    let anime = parse_anidb_xml(
+        r#"<anime id="42"><titles><title xml:lang="ja" type="official">正典</title></titles>
+        <episodes><episode id="101"><epno type="1">1</epno><length>24</length></episode>
+        <episode id="102"><epno type="2">S1</epno></episode></episodes></anime>"#,
+    )
+    .unwrap();
+    assert_eq!(
+        japanese(&anime.titles.unwrap().titles).as_deref(),
+        Some("正典")
+    );
+    let episodes = regular_episodes(anime.episodes);
+    assert_eq!(episodes.len(), 1);
+    assert_eq!(episodes[&1].length, Some(24));
+    assert!(parse_anidb_xml("<error>Rate limited</error>").is_err());
 }
