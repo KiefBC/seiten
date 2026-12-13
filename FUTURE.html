@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Seiten — Future Ideas Dossier</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400;9..144,600;9..144,700&family=IBM+Plex+Sans:wght@300;400;500;600&family=IBM+Plex+Mono:wght@300;400;500&family=Noto+Serif+JP:wght@600&display=swap" rel="stylesheet">
+<style>
+  /* ============ tokens ============ */
+  :root {
+    --ink:   #0a0d14;
+    --panel: #10141f;
+    --line:  #1e2433;
+    --fog:   #8b93a7;
+    --paper: #e6e9f0;
+    --rose:  #ff2e88;
+    --cyan:  #67e8f9;
+    --mint:  #34d399;
+    --amber: #fbbf24;
+    --red:   #f87171;
+    --viol:  #a78bfa;
+    --disp: 'Fraunces', Georgia, 'Times New Roman', serif;
+    --body: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+    --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+    --jp:   'Noto Serif JP', 'Hiragino Mincho ProN', serif;
+  }
+
+  /* ============ base ============ */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    background: var(--ink);
+    color: var(--paper);
+    font-family: var(--body);
+    font-weight: 300;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content:""; position:fixed; inset:0; z-index:50; pointer-events:none; opacity:.035;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+  a { color: inherit; text-decoration: none; }
+  strong { font-weight: 600; color: var(--paper); }
+  em.hl-cyan { color: var(--cyan); font-style: normal; }
+
+  .wrap { position: relative; z-index: 10; max-width: 72rem; margin: 0 auto; padding: 0 1.5rem; }
+  @media (min-width:1024px) { .wrap { padding: 0 2.5rem; } }
+
+  /* ============ watermark ============ */
+  .kanji-mark {
+    position: fixed; right: -2.5rem; top: 1.5rem; z-index: 0;
+    font-family: var(--jp); font-weight: 600; font-size: 16rem; line-height: 1;
+    transform: rotate(6deg);
+    -webkit-text-stroke: 1px rgba(167,139,250,.22); color: transparent;
+    user-select: none; pointer-events: none;
+    display: none;
+  }
+  @media (min-width:1280px) { .kanji-mark { display: block; } }
+
+  /* ============ header ============ */
+  header { padding: 4rem 0 3rem; border-bottom: 1px solid var(--line); }
+  .kicker {
+    font-family: var(--mono); font-size: .75rem; letter-spacing: .3em;
+    text-transform: uppercase; color: var(--fog);
+  }
+  .kicker .val { color: var(--viol); }
+  h1 {
+    font-family: var(--disp); font-weight: 600; line-height: 1.02;
+    font-size: 3.75rem; margin-top: 1.5rem;
+  }
+  @media (min-width:768px) { h1 { font-size: 4.5rem; } }
+  h1 .dot { color: var(--viol); }
+  h1 .sub {
+    display: block; font-size: 1.5rem; font-weight: 300; color: var(--fog); margin-top: .75rem;
+  }
+  @media (min-width:768px) { h1 .sub { font-size: 1.875rem; } }
+  .lede { margin-top: 1.5rem; max-width: 42rem; color: var(--fog); }
+
+  .stat-grid {
+    margin-top: 2.5rem; display: grid; grid-template-columns: repeat(2, 1fr);
+    gap: 1px; background: var(--line); border: 1px solid var(--line);
+  }
+  @media (min-width:768px) { .stat-grid { grid-template-columns: repeat(5, 1fr); } }
+  .stat { background: var(--panel); padding: 1rem; }
+  .stat .num { font-family: var(--disp); font-size: 1.875rem; font-weight: 400; }
+  .stat .num.viol { color: var(--viol); }
+  .stat .num.mint { color: var(--mint); }
+  .stat .num.rose { color: var(--rose); }
+  .stat .lbl {
+    font-family: var(--mono); font-size: .65rem; letter-spacing: .12em;
+    text-transform: uppercase; color: var(--fog); margin-top: .25rem;
+  }
+
+  /* ============ layout + toc ============ */
+  .layout { display: block; }
+  @media (min-width:1024px) {
+    .layout { display: grid; grid-template-columns: 180px 1fr; gap: 3rem; }
+  }
+  nav.toc { display: none; }
+  @media (min-width:1024px) { nav.toc { display: block; padding-top: 3.5rem; } }
+  .toc-inner {
+    position: sticky; top: 2.5rem;
+    font-family: var(--mono); font-size: .7rem; letter-spacing: .1em; text-transform: uppercase;
+  }
+  .toc-inner p { color: rgba(139,147,167,.6); padding-bottom: .75rem; }
+  .toc-inner a {
+    display: block; padding: .4rem 0 .4rem .75rem; color: var(--fog);
+    border-left: 1px solid var(--line);
+    transition: color .15s, border-color .15s;
+  }
+  .toc-inner a:hover { color: var(--viol); border-color: var(--viol); }
+
+  main { padding-bottom: 6rem; }
+
+  /* ============ sections ============ */
+  section { padding-top: 3.5rem; }
+  section + section { padding-top: 5rem; }
+  .secnum { font-family: var(--mono); color: var(--viol); font-size: .75rem; letter-spacing: .25em; }
+  h2 { font-family: var(--disp); font-weight: 600; font-size: 2.25rem; margin-top: .5rem; }
+  h2 .light { color: var(--fog); font-weight: 300; font-size: 1.5rem; }
+  h3 { font-family: var(--disp); font-weight: 400; font-size: 1.5rem; margin-top: 1rem; }
+  h4 { font-family: var(--disp); font-weight: 400; font-size: 1.125rem; margin-top: .75rem; }
+  .prose { margin-top: 1.5rem; max-width: 46rem; color: rgba(230,233,240,.9); font-size: .95rem; }
+  .prose p + p { margin-top: 1rem; }
+  p.dim, li.dim { color: var(--fog); }
+  .mt-4 { margin-top: 1rem; }
+
+  /* ============ chips / refs / code ============ */
+  .chiprow { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+  .chip {
+    font-family: var(--mono); font-size: .65rem; letter-spacing: .12em;
+    padding: .2rem .55rem; border-radius: 2px; text-transform: uppercase;
+  }
+  .chip-crit { background: rgba(248,113,113,.12); color: var(--red);   border: 1px solid rgba(248,113,113,.35); }
+  .chip-high { background: rgba(255,46,136,.10);  color: var(--rose);  border: 1px solid rgba(255,46,136,.35); }
+  .chip-med  { background: rgba(251,191,36,.10);  color: var(--amber); border: 1px solid rgba(251,191,36,.3); }
+  .chip-low  { background: rgba(139,147,167,.10); color: var(--fog);   border: 1px solid rgba(139,147,167,.3); }
+  .chip-good { background: rgba(52,211,153,.10);  color: var(--mint);  border: 1px solid rgba(52,211,153,.3); }
+  .chip-idea { background: rgba(167,139,250,.10); color: var(--viol);  border: 1px solid rgba(167,139,250,.3); }
+  .chip-cyan { background: rgba(103,232,249,.10); color: var(--cyan);  border: 1px solid rgba(103,232,249,.3); }
+  .fileref { font-family: var(--mono); font-size: .7rem; letter-spacing: .05em; color: #5b6478; }
+  .codebit {
+    font-family: var(--mono); font-size: .82em; color: var(--cyan);
+    background: rgba(103,232,249,.07); padding: .1em .35em; border-radius: 2px;
+  }
+
+  /* ============ evidence / sketch blocks ============ */
+  .evidence {
+    background: #070a10; border: 1px solid var(--line); border-left: 2px solid var(--viol);
+    font-family: var(--mono); font-size: .78rem; line-height: 1.7;
+    overflow-x: auto; white-space: pre; padding: 1rem 1.25rem; color: #aeb6c8;
+    margin-top: 1.25rem;
+  }
+  .evidence .ok  { color: var(--mint); }
+  .evidence .bad { color: var(--red); }
+  .evidence .dim { color: #5b6478; }
+  .evidence .hl  { color: var(--amber); }
+  .evidence .pk  { color: var(--rose); }
+
+  /* ============ cards ============ */
+  .card { border: 1px solid var(--line); background: var(--panel); margin-top: 1.5rem; }
+  .card.first { margin-top: 2.5rem; }
+  .card-pad { padding: 1.5rem; }
+  @media (min-width:768px) { .card-pad { padding: 2rem; } }
+  .card p.body, .card ul.body { margin-top: .75rem; color: var(--fog); }
+  .card ul.body { list-style: none; }
+  .card ul.body li + li { margin-top: .75rem; }
+  .card h3.tight { font-size: 1.25rem; margin-top: .75rem; }
+  .card.spotlight { border-color: rgba(255,46,136,.35); background: rgba(255,46,136,.05); }
+  .card.spotlight h3 { color: var(--rose); }
+  .card.principle { border-color: rgba(52,211,153,.25); background: rgba(52,211,153,.05); }
+  .card.principle h3 { color: var(--mint); font-size: 1.25rem; }
+
+  /* ============ idea grid ============ */
+  .idea-grid { margin-top: 1.5rem; display: grid; grid-template-columns: 1fr; gap: 1.5rem; }
+  @media (min-width:768px) { .idea-grid { grid-template-columns: 1fr 1fr; } }
+  .idea-grid .card { margin-top: 0; }
+  .idea-grid p.small, .grid2 p.small { font-size: .875rem; }
+
+  .grid2 { margin-top: 1.5rem; display: grid; grid-template-columns: 1fr; gap: 1.5rem; }
+  @media (min-width:768px) { .grid2 { grid-template-columns: 1fr 1fr; } }
+  .grid2 .card { margin-top: 0; }
+
+  /* ============ horizon banner ============ */
+  .horizon-tag {
+    display: inline-block; font-family: var(--mono); font-size: .7rem;
+    letter-spacing: .2em; text-transform: uppercase; color: var(--viol);
+    border: 1px solid rgba(167,139,250,.35); padding: .3rem .8rem; border-radius: 2px;
+    margin-top: 1rem;
+  }
+
+  /* ============ tables ============ */
+  .tblwrap { margin-top: 2rem; overflow-x: auto; border: 1px solid var(--line); }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); font-size: .875rem; }
+  thead tr { border-bottom: 1px solid var(--line); }
+  th {
+    font-family: var(--mono); font-size: .65rem; letter-spacing: .12em;
+    text-transform: uppercase; color: var(--fog); font-weight: 400;
+    text-align: left; padding: 1rem; vertical-align: top;
+  }
+  td { padding: 1rem; vertical-align: top; color: var(--fog); }
+  td.gid { font-family: var(--mono); color: var(--viol); white-space: nowrap; width: 3rem; }
+  td.eff { font-family: var(--mono); white-space: nowrap; }
+  tbody tr + tr { border-top: 1px solid var(--line); }
+  .md-only { display: none; }
+  @media (min-width:768px) { .md-only { display: table-cell; } }
+
+  /* ============ footer ============ */
+  .foot {
+    margin-top: 2.5rem; border-top: 1px solid var(--line); padding-top: 1.5rem;
+    display: flex; flex-direction: column; gap: .75rem; justify-content: space-between;
+  }
+  @media (min-width:768px) { .foot { flex-direction: row; align-items: center; } }
+  .foot .meth {
+    font-family: var(--mono); font-size: .65rem; letter-spacing: .12em;
+    text-transform: uppercase; color: rgba(139,147,167,.6);
+  }
+  .foot .seal { font-family: var(--jp); color: rgba(167,139,250,.7); font-size: 1.25rem; }
+
+  /* ============ motion ============ */
+  @keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+  .rise { animation: rise .7s cubic-bezier(.22,1,.36,1) both; }
+  .r1 { animation-delay: .05s } .r2 { animation-delay: .15s }
+  .r3 { animation-delay: .25s } .r4 { animation-delay: .35s }
+</style>
+</head>
+<body>
+
+<!-- watermark -->
+<div class="kanji-mark">未来</div>
+
+<div class="wrap">
+
+  <!-- ============ HEADER ============ -->
+  <header>
+    <p class="kicker rise r1">Product Dossier · 2026-07-01 · companion to <span class="val">REVIEW.html</span></p>
+    <h1 class="rise r2">
+      Seiten<span class="dot">.</span>
+      <span class="sub">What it could become.</span>
+    </h1>
+    <p class="lede rise r3">
+      Eighteen ideas across four horizons — each one grounded in data the app already collects or a module
+      the architecture already anticipates. Nothing here requires a rewrite; most of it requires the three
+      correctness fixes from the review first.
+    </p>
+    <!-- stat strip -->
+    <div class="stat-grid rise r4">
+      <div class="stat"><p class="num viol">18</p><p class="lbl">ideas</p></div>
+      <div class="stat"><p class="num viol">4</p><p class="lbl">horizons</p></div>
+      <div class="stat"><p class="num mint">2</p><p class="lbl">data sources live</p></div>
+      <div class="stat"><p class="num mint">1</p><p class="lbl">new sync needed</p></div>
+      <div class="stat"><p class="num rose">~78 h</p><p class="lbl">filler in naruto shippuden alone</p></div>
+    </div>
+  </header>
+
+  <div class="layout">
+
+    <!-- ============ TOC ============ -->
+    <nav class="toc">
+      <div class="toc-inner">
+        <p>Contents</p>
+        <a href="#principles">§01 Principles</a>
+        <a href="#h1">§02 Horizon 1 · Manual loop</a>
+        <a href="#h2">§03 Horizon 2 · Plex loop</a>
+        <a href="#h3">§04 Horizon 3 · Automation</a>
+        <a href="#h4">§05 Horizon 4 · Moonshots</a>
+        <a href="#seq">§06 Sequencing</a>
+      </div>
+    </nav>
+
+    <main>
+
+      <!-- ============ §01 PRINCIPLES ============ -->
+      <section id="principles">
+        <p class="secnum">§01</p>
+        <h2>Principles to keep while growing</h2>
+        <div class="prose">
+          <p>
+            The review found that Seiten's architecture is its strongest asset. These four rules are what made it
+            that way — every idea below is designed to fit inside them, and any future feature that fights one of
+            them should be treated with suspicion.
+          </p>
+        </div>
+        <div class="card principle first">
+          <div class="card-pad">
+            <ul class="body">
+              <li><strong>One module per external system.</strong> Plex gets <span class="codebit">api/plex.rs</span>, Sonarr gets <span class="codebit">api/sonarr.rs</span>, the anime-lists mapping gets <span class="codebit">api/animelists.rs</span>. Fetch → parse → persist, owned end-to-end. No shared "integrations" layer.</li>
+              <li><strong>Source data is sacred; opinions are overlays.</strong> Never mutate what AFL or AniDB said. User overrides, personal reclassifications, and manual matches live in their own tables layered on top — so a re-scrape can never destroy a user decision, and a bad override can always be reverted.</li>
+              <li><strong>Fail loudly, default to nothing.</strong> The review's two bugs were both silent-default bugs. New parsers get an explicit "unknown" path that logs and surfaces; new matchers report confidence instead of pretending.</li>
+              <li><strong>Self-hosted simplicity.</strong> One binary, one SQLite file, no accounts, no cloud. Ideas that need a job queue get a <span class="codebit">tokio</span> task and a status table, not Redis.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ §02 HORIZON 1 ============ -->
+      <section id="h1">
+        <p class="secnum">§02</p>
+        <h2>Horizon 1 <span class="light">— finish the manual loop</span></h2>
+        <p class="prose dim">
+          The scrape works; what's missing is seeing and correcting what you've scraped. These four turn Seiten
+          from a one-shot form into a small library manager — and 1.2 is the safety net every later automation
+          depends on.
+        </p>
+
+        <div class="idea-grid">
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">1.1</span><span class="chip chip-cyan">already spec'd</span></div>
+              <h3 class="tight">Series library page</h3>
+              <p class="body small">
+                A card per stored series: title (EN + 日本語 from enrichment), anime type, a canon/mixed/filler
+                split bar, <span class="codebit">last_fetched</span>, and actions — re-scrape, delete, details.
+                The data is all in the <span class="codebit">series</span> table today; this is a
+                <span class="codebit">Resource</span> + one new route. First real test of the
+                Resources-vs-Actions patterns in your own docs.
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">1.2</span><span class="chip chip-cyan">already spec'd</span></div>
+              <h3 class="tight">Manual AniDB match override</h3>
+              <p class="body small">
+                When fuzzy matching guesses wrong (or matches Season 1 of a per-season franchise), the user needs a
+                search-as-you-type box over the local 98k-title dump: pick the right anime, store the id, re-run
+                enrichment. Show the current match <em>with its score and matched title</em> so bad matches are
+                visible instead of mysterious. This same picker gets reused in Horizon 2 for unmatched Plex shows.
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">1.3</span></div>
+              <h3 class="tight">Enrichment visibility</h3>
+              <p class="body small">
+                The scrape response currently hides everything interesting: did fuzzy match? which title, what score?
+                how many episodes enriched, how many unmatched? Return a small
+                <span class="codebit">ScrapeReport</span> alongside <span class="codebit">SeriesData</span> and render
+                it as status chips — <span class="codebit">matched aid=4880 (0.94)</span>,
+                <span class="codebit">500/500 enriched</span>. Zero new computation; the numbers already exist as log lines.
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">1.4</span></div>
+              <h3 class="tight">Series detail view with type filters</h3>
+              <p class="body small">
+                Click a series → full episode table with toggle filters (Canon / Mixed / Anime Canon / Filler),
+                airdates and summaries from enrichment, and a running "episodes you'd actually watch" count.
+                This view <em>is</em> the collection preview from Horizon 2, minus the Plex column — build it once here.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ §03 HORIZON 2 ============ -->
+      <section id="h2">
+        <p class="secnum">§03</p>
+        <h2>Horizon 2 <span class="light">— the Plex loop</span></h2>
+        <p class="prose dim">
+          The reason the app exists: press a button, see your anime, get canon collections. Five steps, each
+          shippable alone. The review's §05 covers the plumbing (anime-lists mapping, four API calls); this is
+          the product shape on top.
+        </p>
+
+        <div class="idea-grid">
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">2.1</span></div>
+              <h3 class="tight">Connect &amp; verify</h3>
+              <p class="body small">
+                A settings page: Plex URL + token, a "Test connection" button that lists library names on success.
+                Store it in a <span class="codebit">settings</span> table, not <span class="codebit">.env</span> —
+                self-hosters shouldn't edit files and restart to reconfigure. (Env vars stay as the bootstrap default.)
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">2.2</span></div>
+              <h3 class="tight">Library scan &amp; match board</h3>
+              <p class="body small">
+                "Scan my Plex" → every show in the anime library, matched against known AFL series + the AniDB dump
+                via <span class="codebit">Guid</span> tags first (tvdb/tmdb/anidb), title fuzzy second. Render as a
+                board: <span class="codebit">matched ✓</span> / <span class="codebit">low confidence ?</span> /
+                <span class="codebit">unmatched ✗</span>, with the 1.2 picker to fix the last two. Honest confidence
+                beats silent wrong matches — the review's core lesson, applied forward.
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">2.3</span></div>
+              <h3 class="tight">Collection preview with coverage</h3>
+              <p class="body small">
+                Before creating anything: <span class="codebit">"One Piece (Canon): 943/1049 present — 106 canon
+                episodes missing"</span>, expandable to the exact missing list (useful as a download shopping list).
+                Missing episodes are skipped, never blockers — your original requirement. This is 1.4's table
+                intersected with the Plex episode inventory.
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">2.4</span></div>
+              <h3 class="tight">Create: collection <em>and</em> playlist</h3>
+              <p class="body small">
+                Offer both primitives per series, because they solve different problems —
+                see the callout below. Policy toggle at creation time: Manga Canon + Anime Canon by default,
+                include Mixed optionally (needs review fix B1 first).
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">2.5</span></div>
+              <h3 class="tight">Drift detection</h3>
+              <p class="body small">
+                Three things go stale: new episodes air, AFL reclassifies old ones (Mixed→Canon as the manga is
+                adapted), and the user's library grows. Store a content hash of each synced collection's episode
+                set; on re-scrape or re-scan, compare and badge the series
+                <span class="codebit">resync recommended</span>. Requires B3's upsert so re-scrapes actually pick
+                up reclassifications.
+              </p>
+            </div>
+          </div>
+          <div class="card spotlight">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-high">Design callout</span></div>
+              <h3 class="tight">Collections browse; playlists order</h3>
+              <p class="body small">
+                A Plex <strong>collection</strong> groups episodes for the library shelf, but its playback order is at
+                the mercy of library sorting. A Plex <strong>playlist</strong> is an ordered sequence — which is exactly
+                what "watch One Piece canon, in order, skipping filler" means. The killer UX is generating both from the
+                same canon manifest: the collection for browsing and Plex's "shuffle/continue" affordances, the playlist
+                for the actual binge. Nobody else in the Plex-anime tool space does the second one well.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ §04 HORIZON 3 ============ -->
+      <section id="h3">
+        <p class="secnum">§04</p>
+        <h2>Horizon 3 <span class="light">— automation &amp; integrations</span></h2>
+        <p class="prose dim">
+          Once the loop works manually, make it run itself — and make Seiten's dataset useful to the other tools
+          in a self-hoster's stack.
+        </p>
+
+        <!-- SPOTLIGHT: Sonarr -->
+        <div class="card spotlight first">
+          <div class="card-pad">
+            <div class="chiprow">
+              <span class="chip chip-idea">3.1</span>
+              <span class="chip chip-high">Killer feature</span>
+              <span class="fileref">api/sonarr.rs</span>
+            </div>
+            <h3>Sonarr canon-only monitoring — stop downloading filler at the source</h3>
+            <p class="body">
+              Everything in Horizons 1–2 helps people watch around filler they already have. This one saves them the
+              disk. Sonarr's API lets you toggle per-episode monitoring; Seiten knows exactly which episodes are
+              filler. Connect them and Seiten becomes the policy brain for the whole pipeline:
+            </p>
+            <div class="evidence"><span class="dim">// the entire integration, conceptually:</span>
+GET  /api/v3/series                 <span class="dim">→ match to Seiten series (tvdb id — via anime-lists)</span>
+GET  /api/v3/episode?seriesId={id}  <span class="dim">→ Sonarr's episode list w/ season/ep numbers</span>
+PUT  /api/v3/episode/monitor        <span class="dim">→ monitored=false for every filler episode</span>
+
+<span class="pk">Result:</span> Sonarr never grabs filler again. One Piece: <span class="hl">94 episodes × ~350MB ≈ 33 GB</span> never downloaded.</div>
+            <p class="body">
+              Same numbering bridge as Plex (anime-lists, absolute → TVDB S/E), so it's nearly free once Horizon 2
+              lands. Run it on a schedule and newly-aired filler gets unmonitored before Sonarr's RSS sync sees it.
+              This is the feature that gets Seiten posted to r/selfhosted.
+            </p>
+          </div>
+        </div>
+
+        <div class="idea-grid">
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">3.2</span></div>
+              <h3 class="tight">In-process scheduler</h3>
+              <p class="body small">
+                A <span class="codebit">tokio</span> interval loop + a <span class="codebit">jobs</span> table
+                (name, last_run, status, detail): daily dump refresh (fixes review G5 — no more restart-to-refresh),
+                weekly AFL re-scrape per tracked series, Plex/Sonarr resync after either. Status renders on the
+                library page. No cron, no queue system — one task and a table.
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">3.3</span></div>
+              <h3 class="tight">Notifications via webhook</h3>
+              <p class="body small">
+                When the scheduler finds change worth knowing — <em>"One Piece ep 1130 aired: Canon"</em>,
+                <em>"12 Naruto episodes reclassified"</em>, <em>"collection resynced"</em> — POST it to a
+                user-configured webhook. One generic JSON webhook covers Discord, ntfy, Gotify, and Home Assistant
+                without writing four integrations.
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">3.4</span><span class="chip chip-good">data already stored</span></div>
+              <h3 class="tight">Crunchyroll deep links</h3>
+              <p class="body small">
+                Enrichment already persists <span class="codebit">crunchyroll_id</span> per episode — currently
+                write-only. Render "Watch on Crunchyroll" links in the 1.4 detail view for canon episodes the user's
+                Plex library is <em>missing</em>. Pairs beautifully with 2.3's missing-episode list: every gap gets a
+                legal watch-now button. Zero new scraping.
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">3.5</span><span class="chip chip-low">wait for demand</span></div>
+              <h3 class="tight">Jellyfin / Emby support</h3>
+              <p class="body small">
+                Same concept, different API — Jellyfin's collections endpoint is even simpler than Plex's. But heed
+                the review's O4 lesson: don't build a <span class="codebit">MediaServer</span> trait speculatively.
+                Ship Plex concrete first; extract the trait the day a second backend actually lands, when you know
+                which operations really are common.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ §05 HORIZON 4 ============ -->
+      <section id="h4">
+        <p class="secnum">§05</p>
+        <h2>Horizon 4 <span class="light">— moonshots</span></h2>
+        <p class="prose dim">
+          Bigger swings. Each is genuinely useful, none blocks the others, and all four build on data Seiten
+          will already hold by Horizon 3.
+        </p>
+
+        <div class="idea-grid">
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">4.1</span></div>
+              <h3 class="tight">Franchise graphs via AniDB relations</h3>
+              <p class="body small">
+                The AniDB anime XML you already fetch includes <span class="codebit">&lt;relatedanime&gt;</span>
+                (sequel/prequel links) — currently unparsed. Walk the chain and Naruto → Shippuden → Boruto becomes
+                one franchise entity: a single "Naruto Saga (Canon)" collection spanning three AFL pages, with the
+                per-season AniDB entries (review G4) finally modeled instead of worked around.
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">4.2</span></div>
+              <h3 class="tight">Personal canon — user overrides</h3>
+              <p class="body small">
+                Plenty of fans disagree with AFL at the margins ("the Zou arc recap is skippable", "G-8 is the one
+                good One Piece filler"). An <span class="codebit">episode_overrides</span> table
+                (episode_id, user_type, note) layered over the scraped truth — per the §01 overlay principle —
+                lets collections respect personal taste while re-scrapes stay non-destructive. Export/import as JSON
+                and people will share their curated lists.
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">4.3</span></div>
+              <h3 class="tight">The filler analytics dashboard</h3>
+              <p class="body small">
+                You have per-episode types, airdates, and runtimes. That's a heatmap timeline per series (filler
+                arcs visible as red bands), a franchise filler ratio, and the number that sells the whole app:
+                <strong>"Seiten will save you 77.8 hours in Naruto Shippuden alone"</strong>
+                (203 filler × 23 min). Put that stat on the library page and on the README.
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <div class="chiprow"><span class="chip chip-idea">4.4</span></div>
+              <h3 class="tight">Watch-order guides</h3>
+              <p class="body small">
+                Where do the movies and OVAs slot in? AniDB knows the types (<span class="codebit">anime_type</span>
+                is already a column) and the airdates; relations (4.1) know what belongs to the franchise. Generate
+                "watch ep 1–139, then Movie 1, then…" interleavings and — since Horizon 2 exists — materialize the
+                guide directly as an ordered Plex playlist. The moonshot version of the collections-vs-playlists callout.
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ §06 SEQUENCING ============ -->
+      <section id="seq">
+        <p class="secnum">§06</p>
+        <h2>Sequencing <span class="light">— what unlocks what</span></h2>
+        <p class="prose dim">
+          Two hard dependencies run through everything: the review's correctness fixes (B1–B3) gate any feature
+          that touches episode types, and the anime-lists sync gates anything that speaks season/episode numbering.
+          Everything else is genuinely parallel.
+        </p>
+
+        <div class="tblwrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Idea</th>
+                <th style="width:7rem">Effort</th>
+                <th class="md-only">Unlocked by</th>
+                <th style="width:10rem">Payoff</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td class="gid">—</td><td class="eff">hours</td><td class="md-only" style="color:var(--red)">nothing — do these first</td><td><span class="chip chip-crit">review B1–B3</span></td></tr>
+              <tr><td><strong>1.3 Enrichment visibility</strong> · surface what already happens</td><td class="eff">~2 h</td><td class="md-only">—</td><td><span class="chip chip-good">trust</span></td></tr>
+              <tr><td><strong>1.1 Series library</strong> + <strong>1.4 detail view</strong></td><td class="eff">~1 day</td><td class="md-only">—</td><td><span class="chip chip-idea">core UX</span></td></tr>
+              <tr><td><strong>1.2 Manual match override</strong></td><td class="eff">~½ day</td><td class="md-only">1.1</td><td><span class="chip chip-idea">correctness UX</span></td></tr>
+              <tr><td><strong>anime-lists sync</strong> <span class="fileref">(api/animelists.rs — review §05)</span></td><td class="eff">~1 day</td><td class="md-only">—</td><td><span class="chip chip-high">numbering bridge</span></td></tr>
+              <tr><td><strong>2.1–2.4 Plex loop</strong> (connect → scan → preview → create)</td><td class="eff">~3–4 days</td><td class="md-only">B1–B3 · anime-lists · 1.2 · 1.4</td><td><span class="chip chip-high">the product</span></td></tr>
+              <tr><td><strong>2.5 Drift detection</strong></td><td class="eff">~½ day</td><td class="md-only">2.4 · B3 upsert</td><td><span class="chip chip-med">stays fresh</span></td></tr>
+              <tr><td><strong>3.2 Scheduler</strong> (also fixes dump-refresh gap G5)</td><td class="eff">~1 day</td><td class="md-only">2.5</td><td><span class="chip chip-med">hands-off</span></td></tr>
+              <tr><td><strong>3.1 Sonarr canon-only monitoring</strong></td><td class="eff">~1–2 days</td><td class="md-only">anime-lists</td><td><span class="chip chip-high">killer feature</span></td></tr>
+              <tr><td><strong>3.3 Webhooks</strong> · <strong>3.4 Crunchyroll links</strong></td><td class="eff">~½ day each</td><td class="md-only">3.2 / 1.4</td><td><span class="chip chip-low">delight</span></td></tr>
+              <tr><td><strong>4.1–4.4 Moonshots</strong></td><td class="eff">weeks</td><td class="md-only">Horizons 1–3</td><td><span class="chip chip-idea">differentiation</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="prose">
+          <p>
+            The through-line: <strong>fix the data, show the data, connect the data.</strong> Horizon 1 makes the
+            dataset trustworthy and visible, Horizon 2 spends that trust on the flagship feature, Horizon 3 makes
+            it ambient, and Horizon 4 is where Seiten stops being a utility and becomes the tool people recommend.
+          </p>
+        </div>
+
+        <div class="foot">
+          <p class="meth">
+            Grounding: every idea maps to an existing table, column, module seam, or documented spec item · companion: REVIEW.html
+          </p>
+          <p class="seal">未来 · Seiten Ideas</p>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</div>
+</body>
+</html>
