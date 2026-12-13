@@ -1,5 +1,7 @@
 //! Public schedules and suggestions are fetched once for all browsers. Matching
 //! and ranking happen here so the home feed sends no Plex inventory to AniList.
+mod calendar;
+pub use calendar::calendar;
 mod tags;
 pub use tags::suggestions;
 pub(super) use tags::{sync_tags, Metadata};
@@ -54,6 +56,7 @@ type ProfileKey = (String, Option<i32>, Option<i32>);
 #[derive(Debug, Default)]
 pub struct Cache {
     feed: Mutex<Option<(Instant, Value)>>,
+    calendar: calendar::ScheduleCache,
     mappings: Mutex<Option<(Instant, Arc<Vec<Ids>>)>>,
     tags: Mutex<HashMap<String, (Instant, Vec<Value>)>>,
     profiles: Mutex<HashMap<ProfileKey, (Instant, ShowInfo)>>,

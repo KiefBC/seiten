@@ -12,7 +12,7 @@ pub use types::*;
 pub mod api;
 mod discovery;
 mod ui;
-pub use discovery::{Discovery, Pick, ShowInfo};
+pub use discovery::{Airtime, Broadcast, CalendarRange, Discovery, Pick, ShowInfo};
 #[cfg(feature = "ssr")]
 use std::sync::Arc;
 #[cfg(feature = "ssr")]
@@ -125,6 +125,11 @@ async fn get_library() -> Result<Library, ServerFnError> {
 #[server]
 async fn get_discovery() -> Result<Discovery, ServerFnError> {
     Ok(api::discovery::home(&expect_context::<AppState>()).await?)
+}
+
+#[server]
+async fn get_calendar(range: CalendarRange) -> Result<Vec<Broadcast>, ServerFnError> {
+    Ok(api::discovery::calendar(&expect_context::<AppState>(), range).await?)
 }
 
 #[server]

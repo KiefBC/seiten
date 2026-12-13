@@ -2,8 +2,10 @@ mod tags;
 use tags::{TagPage, TagPicker, Tags};
 mod details;
 use details::{Detail, EpisodeRow};
+mod calendar;
 mod discover;
 use crate::*;
+use calendar::Calendar;
 use discover::Discover;
 use leptos::reactive::spawn_local;
 use leptos_router::hooks::{use_navigate, use_query_map};
@@ -22,6 +24,7 @@ fn Icon(name: &'static str) -> impl IntoView {
     let path = match name {
         "tag" => "M3 4v8l9 9 9-9-9-9H4a1 1 0 0 0-1 1ZM8 8h.01",
         "home" => "M3 10 12 3l9 7v10h-6v-7H9v7H3Z",
+        "calendar" => "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 3v4m10-4v4M3 10h18M8 14h1m3 0h1m3 0h1m-9 3h1m3 0h1",
         "pause" => "M8 5v14m8-14v14",
         "play" => "M7 4v16l12-8Z",
         "external" => "M8 16 19 5M9 5h10v10",
@@ -220,9 +223,13 @@ fn Dashboard(initial: Library) -> impl IntoView {
         query.with(|q| q.get("tab").as_deref() == Some("guides"))
             || selected.get().is_some_and(|s| s.starts_with("guide:"))
     });
+    let calendar = Memo::new(move |_| {
+        selected.get().is_none() && query.with(|q| q.get("tab").as_deref() == Some("calendar"))
+    });
     let home = Memo::new(move |_| {
         selected.get().is_none()
             && !guides.get()
+            && !calendar.get()
             && query.with(|q| q.get("tab").as_deref() != Some("library"))
     });
     let configured = move || ui.data.with(|d| d.configured);
@@ -259,9 +266,13 @@ fn Dashboard(initial: Library) -> impl IntoView {
                         <Icon name="home" />
                         "Home"
                     </a>
-                    <a class:active=move || !home.get() && !guides.get() href="/?tab=library">
+                    <a class:active=move || !home.get() && !guides.get() && !calendar.get() href="/?tab=library">
                         <Icon name="library" />
                         "Library"
+                    </a>
+                    <a class:active=move || calendar.get() href="/?tab=calendar">
+                        <Icon name="calendar" />
+                        "Calendar"
                     </a>
                     <a class:active=move || guides.get() href="/?tab=guides">
                         <Icon name="book" />
@@ -336,6 +347,9 @@ fn Dashboard(initial: Library) -> impl IntoView {
                         .filter(|s| s.plex != tab)
                         .cloned()
                         .collect();
+                    if calendar.get() {
+                        return view! { <Calendar shows=shows /> }.into_any();
+                    }
                     if !tab {
                         if let Some(tag) = query.with(|q| q.get("tag")) {
                             let from = query.with(|q| q.get("from"));

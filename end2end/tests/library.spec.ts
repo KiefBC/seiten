@@ -7,6 +7,8 @@ import { type AddressInfo, createServer as createSocket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+test.use({ timezoneId: "America/Los_Angeles" });
+
 test("sync, classify, reload and create canon-only Plex collections", async ({ page }) => {
   test.setTimeout(60_000);
   const dir = mkdtempSync(join(tmpdir(), "seiten-test-"));
@@ -165,6 +167,9 @@ test("sync, classify, reload and create canon-only Plex collections", async ({ p
     await page.setViewportSize({width:375,height:812});
     await expect(page.locator(".for-you .pick").first()).toContainText("84%");
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+    await nav("Calendar").click();
+    await expect(page.locator(".calendar-sync")).toContainText("Sync your Plex library");
+    await nav("Home").click();
     await page.setViewportSize({width:1280,height:850});
     const crossOrigin = await page.request.post(host, {headers:{Origin:"https://example.com"}});
     expect(crossOrigin.status()).toBe(403);
@@ -173,6 +178,65 @@ test("sync, classify, reload and create canon-only Plex collections", async ({ p
     await expect(page.getByRole("status")).toHaveCount(0,{timeout:6500});
     await expect(page.locator(".on-air .pick")).toHaveCount(1);
     await expect(page.locator(".on-air .pick")).toHaveAttribute("href","/?series=11");
+    // A late Monday airing is Tuesday in UTC. Build the fixture in the
+    // browser's timezone so the week also works across daylight saving changes.
+    const dates = await page.evaluate(() => {
+      const now = new Date();
+      const monday = now.getDate() - (now.getDay() + 6) % 7;
+      const local = (day:number, hour:number) => new Date(now.getFullYear(), now.getMonth(), monday + day, hour);
+      const isoDay = (day:number) => local(day, 10).toISOString().slice(0, 10);
+      return {
+        first: local(0, 20).toISOString(), second: local(0, 21).toISOString(),
+        prior: local(-1, 23).toISOString(), sunday: local(6, 10).toISOString(),
+        monday: isoDay(0), next: isoDay(7), premiere: isoDay(10),
+      };
+    });
+    const event = { id: 1, library_id: "11", title: "Naruto", image: null };
+    const timed = (number:number, at:string) => ({...event, when: {Episode: {number, at}}});
+    await page.route("**/api/get_calendar*", route => {
+      const body = route.request().postData() ?? "";
+      const starts = [
+        {...event, id: 2, title: "Unlisted Show Season 2", library_id: "12", when: {Premiere: dates.premiere}},
+      ];
+      const week = [
+        timed(4, dates.second), timed(3, dates.first), timed(2, dates.prior),
+        {...timed(1, dates.sunday), id: 3, title: "Naruto Season 2"},
+        {...timed(5, dates.first), library_id: "99", title: "Unowned"},
+      ];
+      return route.fulfill({json: body.includes("Premieres") ? starts : body.includes(dates.monday) ? week : []});
+    });
+    await nav("Calendar").click();
+    await expect(page.locator("nav a.active")).toHaveText("Calendar");
+    await expect(page.locator(".day")).toHaveCount(7);
+    await expect(page.locator(".day time[aria-current=date]")).toHaveCount(1);
+    const monday = page.locator(".day").first();
+    await expect(monday.locator("h3")).toContainText("Monday");
+    await expect(monday.locator(".broadcast small")).toHaveText(["Episode 3", "Episode 4"]);
+    await expect(monday.locator(".broadcast time")).toHaveText(["8:00 PM", "9:00 PM"]);
+    await expect(page.locator(".week .broadcast")).toHaveCount(3);
+    await expect(page.locator(".day").last()).toContainText("Season premiere");
+    await expect(page.locator(".season-list time")).toHaveAttribute("datetime", dates.premiere);
+    await button("Previous week").click();
+    await expect(page.locator(".calendar .empty")).toContainText("No episodes scheduled");
+    await expect(button("Previous week")).toBeDisabled();
+    await button("Today").click();
+    await button("Next week").press("Enter");
+    await expect(monday.locator("time").first()).toHaveAttribute("datetime",dates.next);
+    await expect(page.locator(".day").nth(3)).toContainText("Unlisted Show Season 2");
+    await expect(page.locator(".week .broadcast")).toContainText("Time TBA");
+    await button("Today").click();
+    await page.setViewportSize({width:375,height:812});
+    await page.reload({waitUntil:"networkidle"});
+    await expect(monday.locator(".broadcast")).toHaveCount(2);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+    await expect(page.locator(".status")).toBeInViewport();
+    await monday.locator(".broadcast").first().click();
+    await expect(page.locator(".detail h1")).toHaveText("Naruto");
+    await page.unroute("**/api/get_calendar*");
+    await nav("Calendar").click();
+    await expect(page.locator(".calendar .no-feed")).toContainText("temporarily unavailable");
+    await expect(page.locator(".premieres")).toContainText("temporarily unavailable");
+    await page.setViewportSize({width:1280,height:850});
     await nav("Library").click();
     await expect(page.locator(".card")).toHaveCount(2);
     expect(await page.content()).not.toContain(token);

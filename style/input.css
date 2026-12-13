@@ -183,11 +183,17 @@ li strong { font-weight: 650; font-size: .96rem; overflow-wrap: anywhere }
   .featured .cover { aspect-ratio: 1 }
   .hero { background-position: 58% center }
 }
+@media (max-width: 1160px) {
+  .bar { gap: 24px }
+  nav { gap: 20px }
+}
+@media (max-width: 980px) {
+  .status svg, nav svg { display: none }
+}
 @media (max-width: 800px) {
   :root { --bar: 65px }
   .grid { grid-template-columns: repeat(3,minmax(0,1fr)) }
-  .bar, nav { gap: 22px }
-  .status svg, nav svg { display: none }
+  .bar, nav { gap: 16px }
   .hero { background-position: 65% center }
   .intro p { max-width: 355px; font-size: 1rem }
   .intro { min-height: 315px }
@@ -201,9 +207,7 @@ li strong { font-weight: 650; font-size: .96rem; overflow-wrap: anywhere }
   .wrap { width: 90% }
   .brand { font-size: 1.32rem; gap: 4px }
   .brand img { width: 31px }
-  .bar { gap: 5vw }
-  .status { font-size: .72rem; gap: 5px; max-width: 90px; line-height: 1.2 }
-  nav { gap: 4vw }
+  .status { font-size: .75rem; line-height: 1.2 }
   nav a { font-size: .8rem }
   .hero {
     background: linear-gradient(0deg,var(--ink) 0%,#070e1ec9 27%,#070e1e20 62%),url("/moonrise.webp") 73% top/auto 94% no-repeat;
@@ -234,11 +238,6 @@ li strong { font-weight: 650; font-size: .96rem; overflow-wrap: anywhere }
   li strong { grid-row: 2; font-size: .9rem }
   .episode-row svg { grid-column: 3; grid-row: 1/3 }
   .kind { grid-column: 2; grid-row: 1/3; font-size: .76rem; gap: 5px }
-}
-@media (max-width: 380px) {
-  .status i { display: block }
-  .status { max-width: 54px }
-  .bar { gap: 3vw }
 }
 @media (prefers-reduced-motion: reduce) {
   * { animation: none !important; transition: none !important }
@@ -382,24 +381,22 @@ footer a { color: var(--sea) }
   .identity .stats { font-size: .85rem; margin: 15px 0 }
   .identity .stats span + span:before { margin-inline: 5px }
 }
-@media (max-width: 660px) {
+@media (max-width: 720px) {
   .status span { display: none }
   .status svg { display: block; width: 18px; margin: 0 }
-  .bar { justify-content: space-between; gap: 2vw }
-  .status { margin-left: 0; min-height: 44px; gap: 4px }
+  .status { min-height: 44px; gap: 5px }
   .status i { width: 6px; height: 6px }
-  nav { gap: 3.4vw }
+  .quick-sync + .status { margin-left: 0 }
+}
+@media (max-width: 660px) {
   .discover { padding-top: calc(var(--bar) + 104px); background-position: 66% top }
   .discover .toolbar { gap: 9px; flex-wrap: nowrap; margin-bottom: 14px }
   .discover h1, .discover h2 { font-size: 1.3rem }
   .discover .preview .toolbar { flex-wrap: wrap; gap: 14px }
   .for-you .extra { display: none }
   .preview .toolbar a { font-size: .81rem }
-  .quick-sync { margin-left: 0 }
   .quick-sync .primary { color: var(--sea); background: #122845b0; box-shadow: none; width: 35px; min-height: 35px }
   .quick-sync .primary:hover { color: var(--ink) }
-  .quick-sync + .status { margin-left: 0 }
-  .status { min-width: 26px }
   .identity .stats .score::before { display: none }
   .rail { --cols: 2.25 }
   .on-air .rail { --cols: 1.18 }
@@ -420,17 +417,18 @@ footer a { color: var(--sea) }
   .source-links a { padding: 10px; font-size: .8rem }
   .file dl { grid-template-columns: repeat(2,minmax(0,1fr)) }
 }
-@media (min-width: 801px) and (max-width: 890px) {
-  .bar { gap: 25px }
-  nav { gap: 20px }
+@media (max-width: 560px) {
+  :root { --bar: 102px }
+  .bar { flex-wrap: wrap; row-gap: 0 }
+  nav { order: 1; width: 100%; height: 42px; gap: 0; justify-content: space-between }
+  nav a { font-size: .86rem }
+  .status span { display: inline }
+  .status svg { display: none }
 }
 @media (max-width: 374px) {
-  .status svg { display: none }
-  .status { min-width: 8px }
   .brand img { width: 23px }
   .brand { font-size: 1.15rem }
-  .bar { gap: 1.4vw }
-  .bar nav { gap: 9px }
+  .bar { column-gap: 10px }
   .discover h1, .discover h2 { font-size: 1.16rem }
 }
 
@@ -491,4 +489,84 @@ footer a { color: var(--sea) }
   .tagged-picks small { display: block; margin-top: 6px }
   .tagged-picks .grid { display: grid; grid-auto-flow: column; grid-auto-columns: 44%; grid-template-columns: none; overflow-x: auto; scroll-snap-type: x mandatory; padding: 4px 0 10px }
   .tagged-picks .pick { scroll-snap-align: start }
+}
+
+/* Airing calendar */
+.calendar { padding-top: calc(var(--bar) + clamp(48px, 5.2vw, 88px)) }
+.calendar-intro { margin: 12px 0 40px; color: #d8e7ff; text-shadow: 0 1px 6px var(--ink) }
+.calendar-sync .primary { margin-top: 18px }
+.calendar .toolbar { flex-wrap: wrap }
+.week-toolbar h2 { text-shadow: 0 2px 12px var(--ink); font-size: 1.35rem }
+.week-toolbar .this-week { width: auto; padding-inline: 18px; font-size: .86rem; font-weight: 750 }
+.week { display: grid; grid-template-columns: repeat(7,minmax(0,1fr)); gap: clamp(8px,1vw,16px) }
+.day { margin: 0; min-width: 0 }
+.day h3 {
+  margin: 0; display: flex; align-items: center; justify-content: space-between; gap: 4px;
+  padding: 10px; background: #0a1930df; border: 1px solid #99bae342; border-radius: 12px;
+  font-size: .88rem; font-weight: 700; letter-spacing: -.02em;
+}
+.day h3 time {
+  color: #c2d2e9; font-weight: 800; display: grid; place-items: center; width: 28px; height: 28px;
+  border-radius: 50%; font-variant-numeric: tabular-nums;
+}
+.today h3 { color: var(--sea); background: #0c3045ef; border-color: #75e7f580 }
+.today h3 time { background: var(--sea); color: #061b2a }
+.broadcast {
+  display: grid; align-content: start; gap: 5px; min-width: 0; border-radius: 12px;
+  font-size: .94rem; line-height: 1.35; letter-spacing: -.01em;
+}
+.day .broadcast { margin-top: 14px }
+.broadcast .cover { border-radius: 11px; aspect-ratio: 4/5; width: 100%; margin-bottom: 5px }
+.broadcast time { font-size: .82rem; font-weight: 800; color: var(--sea); font-variant-numeric: tabular-nums }
+.broadcast strong { font-weight: 750; overflow-wrap: anywhere }
+.broadcast small { font-size: .8rem; color: var(--soft); font-weight: 650 }
+.broadcast .premiere { color: #ffcf86 }
+.broadcast:hover strong, .broadcast:focus-visible strong { color: var(--sea) }
+.broadcast:hover .cover { transform: translateY(-2px) }
+.premieres { margin-top: 46px; padding-top: 28px; border-top: 1px solid var(--line) }
+.season-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px,100%),1fr)); gap: 14px }
+.season-list .broadcast {
+  background: #101e35; border: 1px solid var(--line); grid-template-columns: 60px 1fr;
+  padding: 12px; align-content: center; column-gap: 16px;
+}
+.season-list .cover { grid-row: 1/3; margin: 0; align-self: center; aspect-ratio: 3/4; border-radius: 7px }
+.season-list time { color: #ffcf86 }
+@media (max-width: 1100px) {
+  .day h3 { padding: 8px 4px 8px 8px; font-size: .8rem }
+}
+@media (max-width: 980px) {
+  .week { grid-template-columns: 1fr; gap: 0; background: #08152cde; border-radius: 14px; padding: 0 16px }
+  .day { display: grid; grid-template-columns: 140px 1fr; align-items: start; padding: 14px 0 }
+  .day + .day { border-top: 1px solid var(--line) }
+  .day h3 { padding: 0; background: none; border: 0; font-size: .92rem; justify-content: start; gap: 8px }
+  .day h3 time { order: -1 }
+  .quiet:not(.today) h3 { color: var(--soft) }
+  .quiet::after { content: "No episodes"; font-size: .8rem; color: var(--soft); align-self: center }
+  .day .broadcast {
+    margin: 0; grid-column: 2; grid-template-columns: 45px 1fr auto; column-gap: 12px;
+    align-items: center; grid-template-rows: 1fr auto;
+  }
+  .day .broadcast + .broadcast { margin-top: 16px }
+  .day .cover { margin: 0; grid-row: 1/3; border-radius: 7px; aspect-ratio: 3/4 }
+  .day .broadcast time { grid-area: 1/3/3; white-space: nowrap }
+  .day .broadcast strong { align-self: end }
+  .day .broadcast small { align-self: start }
+}
+@media (max-width: 720px) {
+  .calendar { padding-top: calc(var(--bar) + 55px); background-position: 54% top }
+  .calendar-intro { font-size: .86rem; margin: 10px 0 28px }
+  .calendar .toolbar { margin-bottom: 16px }
+  .day { grid-template-columns: 1fr; gap: 10px }
+  .day.quiet { grid-template-columns: 1fr auto; padding: 9px 0 }
+  .day .broadcast { grid-column: 1; font-size: .88rem }
+  .day .broadcast + .broadcast { margin-top: 4px }
+}
+@media (max-width: 560px) {
+  .calendar h1 { font-size: 2rem }
+  .week-toolbar h2 { font-size: 1rem }
+  .week-toolbar .this-week { padding-inline: 10px; font-size: .78rem }
+  .calendar .week-toolbar { gap: 6px }
+  .week { padding: 0 12px }
+  .day .broadcast { column-gap: 9px }
+  .day .broadcast time { font-size: .75rem }
 }

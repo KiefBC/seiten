@@ -1,5 +1,30 @@
 use serde::{Deserialize, Serialize};
 
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CalendarRange {
+    Week(chrono::NaiveDate),
+    Premieres,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Broadcast {
+    pub id: u32,
+    pub library_id: String,
+    pub title: String,
+    pub image: Option<String>,
+    pub when: Airtime,
+}
+
+// An announced date with no airtime has no timezone to convert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Airtime {
+    Episode {
+        number: u32,
+        at: chrono::DateTime<chrono::Utc>,
+    },
+    Premiere(chrono::NaiveDate),
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Discovery {
     pub upcoming: Vec<Pick>,
