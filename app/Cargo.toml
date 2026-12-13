@@ -12,19 +12,20 @@ leptos.workspace = true
 leptos_meta.workspace = true
 leptos_router.workspace = true
 leptos_axum = { workspace = true, optional = true }
-reqwest.workspace = true
 chrono.workspace = true
 serde.workspace = true
-scraper.workspace = true
-url.workspace = true
-uuid.workspace = true
-quick-xml.workspace = true
 
 # SSR-only dependencies
+serde_json = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+quick-xml = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+scraper = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
 entity = { path = "../entity", optional = true }
-rust-fuzzy-search = { workspace = true, optional = true }
 
 [features]
 default = []
@@ -37,5 +38,11 @@ ssr = [
     "dep:axum",
     "dep:sea-orm",
     "dep:entity",
-    "dep:rust-fuzzy-search",
+    "dep:serde_json",
+    "dep:tokio",
+    "dep:quick-xml",
+    "dep:uuid",
+    "dep:url",
+    "dep:scraper",
+    "dep:reqwest",
 ]

@@ -1,264 +1,360 @@
-//! AnimeFillerList integration: fetch a series page, parse the episode
-//! table, and persist the resulting series and episodes.
-
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
-use leptos::logging::log;
-use leptos::prelude::*;
+use entity::{episode, series};
 use scraper::{Html, Selector};
-use sea_orm::ActiveValue::Set;
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, Set,
+    TransactionTrait,
 };
 use uuid::Uuid;
 
-use ::entity::{episode, prelude::*, series};
+use super::{Error, Result};
+use crate::{AppState, EpisodeType};
 
-use crate::{AppState, EpisodeData, EpisodeType, SeriesData};
+const BASE: &str = "https://www.animefillerlist.com/shows";
+const INVALID: Error = Error("Enter an AnimeFillerList show URL or slug, such as naruto.");
+const NO_GUIDE: Error =
+    Error("AnimeFillerList did not return a complete episode guide. Check the show URL.");
 
-/// Scrapes an AnimeFillerList series page into `SeriesData` (no persistence).
-pub async fn scrape_series(url: &str) -> Result<SeriesData, ServerFnError> {
-    if url.trim().is_empty() {
-        log!("Cannot scrape: URL is empty");
-        return Err(ServerFnError::ServerError(
-            "URL cannot be empty".to_string(),
-        ));
-    }
-
-    let slug = parse_url(url)?;
-    let series_title = slug.replace("-", " ").to_uppercase();
-    log!("[afl] slug: {}", slug);
-
-    let body = fetch_page(url).await?;
-    let episodes = parse_episodes_from_html(&body);
-    log!(
-        "[afl] page fetched ({} bytes), parsed {} episodes",
-        body.len(),
-        episodes.len()
-    );
-
-    Ok(SeriesData::new(&slug, &series_title, &episodes))
-}
-
-/// Persists scraped series data: find-or-create the series row, then bulk
-/// insert its episodes. Returns (series UUID, created, skipped).
-pub async fn store_series(
-    data: &SeriesData,
-    anidb_id: Option<i32>,
-) -> Result<(Uuid, u64, u64), ServerFnError> {
-    let state = expect_context::<AppState>();
-
-    let series = find_or_create_series(&state.db, &data.slug, &data.title, anidb_id).await?;
-    let series_uuid = series.id;
-    log!("[db] series ready: {} (id={})", data.slug, series_uuid);
-
-    let models = data
-        .episodes
-        .iter()
-        .map(|ep| episode::ActiveModel {
-            id: Set(Uuid::new_v4()),
-            show_id: Set(series_uuid),
-            episode_num: Set(ep.ep_number),
-            episode_type: Set(ep.episode_type.into()),
-            title: Set(Some(ep.eng_title.clone())),
-            anidb_id: Set(None),
-            title_ja: Set(None),
-            airdate: Set(None),
-            length: Set(None),
-            summary: Set(None),
-            crunchyroll_id: Set(None),
+pub(super) fn slug(input: &str) -> Result<&str> {
+    let value = input.trim().trim_end_matches('/');
+    let slug = value
+        .strip_prefix("https://www.animefillerlist.com/shows/")
+        .or_else(|| value.strip_prefix("https://animefillerlist.com/shows/"))
+        .unwrap_or(value);
+    if slug.is_empty()
+        || slug.len() > 250
+        || !slug
+            .chars()
+            .all(|c| c.is_alphanumeric() || "-_%".contains(c))
+        || slug.as_bytes().iter().enumerate().any(|(i, c)| {
+            *c == b'%'
+                && !matches!(
+                    slug.as_bytes()
+                        .get(i + 1..i + 3)
+                        .and_then(|s| std::str::from_utf8(s).ok())
+                        .and_then(|s| u8::from_str_radix(s, 16).ok()),
+                    Some(128..=255)
+                )
         })
-        .collect();
-    let (created, skipped) = create_episodes(&state.db, models).await?;
-    log!("[db] episodes: {} created, {} skipped", created, skipped);
-
-    Ok((series_uuid, created, skipped))
-}
-
-/// Sends an HTTP GET request to the given URL and returns the response body as a string.
-async fn fetch_page(url: &str) -> Result<String, ServerFnError> {
-    if url.trim().is_empty() {
-        return Err(ServerFnError::ServerError(
-            "URL cannot be empty".to_string(),
-        ));
+    {
+        return Err(INVALID);
     }
-
-    let app_state = expect_context::<AppState>();
-
-    let response = app_state.http.get(url).send().await?;
-
-    if !response.status().is_success() {
-        return Err(ServerFnError::ServerError(format!(
-            "HTTP request returned status: {}",
-            response.status()
-        )));
-    }
-
-    Ok(response.text().await?)
-}
-
-/// Parses the given URL to extract the series slug.
-fn parse_url(url: &str) -> Result<String, ServerFnError> {
-    use url::Url;
-
-    let parsed_url = Url::parse(url)?;
-
-    let slug = parsed_url
-        .path_segments()
-        .and_then(|mut segments| segments.next_back()) // Get the last segment of the path e.g. "naruto-shippuden"
-        .unwrap_or("unknown-series") // This should help avoid panics, but ideally we should handle this case better.
-        .to_string();
-
     Ok(slug)
 }
 
-/// Parse episode data from HTML content of an anime episode list page.
-fn parse_episodes_from_html(body: &str) -> Vec<EpisodeData> {
-    let dom = Html::parse_document(body);
-
-    let table_episode_list_selector =
-        Selector::parse("table.EpisodeList tbody tr").expect("Valid CSS selector");
-
-    let ep_num_selector = Selector::parse("td.Number").expect("Valid CSS selector");
-    let ep_title_selector = Selector::parse("td.Title").expect("Valid CSS selector");
-    let ep_type_selector = Selector::parse("td.Type").expect("Valid CSS selector");
-    let ep_date_selector = Selector::parse("td.Date").expect("Valid CSS selector");
-
-    let mut ep_series_data: Vec<EpisodeData> = Vec::new();
-
-    let mut absolute_count = 0;
-    for row in dom.select(&table_episode_list_selector) {
-        absolute_count += 1;
-
-        let num = row
-            .select(&ep_num_selector)
-            .next()
-            .map(|element| element.text().collect::<String>().trim().to_string());
-        let title = row
-            .select(&ep_title_selector)
-            .next()
-            .map(|element| element.text().collect::<String>().trim().to_string());
-        let ep_type = row
-            .select(&ep_type_selector)
-            .next()
-            .map(|element| element.text().collect::<String>().trim().to_string());
-        // This is assuming the date is always in YYYY-MM-DD format on AnimeFillerList
-        let date = row
-            .select(&ep_date_selector)
-            .next()
-            .map(|element| element.text().collect::<String>().trim().to_string());
-
-        let ep_data = EpisodeData::new(
-            num.as_ref()
-                .and_then(|s| s.parse::<i32>().ok())
-                .unwrap_or(0),
-            absolute_count,
-            None, // No AniDB scrape yet
-            date.as_deref()
-                .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
-                .unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()),
-            match ep_type.as_deref() {
-                Some("Canon") => EpisodeType::Canon,
-                Some("Filler") => EpisodeType::Filler,
-                Some("Mixed") => EpisodeType::Mixed,
-                Some("Anime Canon") => EpisodeType::AnimeCanon,
-                _ => EpisodeType::Canon,
-            },
-            title.as_deref().unwrap_or("Untitled"),
-            None,
-            None,
-            None,
-        );
-
-        ep_series_data.push(ep_data);
+async fn page(state: &AppState, url: &str) -> Result<String> {
+    let response = state.http.get(url).send().await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let response =
+        response.map_err(|_| Error("Could not reach AnimeFillerList. Try again later."))?;
+    if !response.status().is_success() {
+        return Err(NO_GUIDE);
     }
-
-    ep_series_data
+    response.text().await.map_err(|_| NO_GUIDE)
 }
 
-/// Find a series by its slug.
-async fn find_by_slug(db: &DatabaseConnection, slug: &str) -> Result<Option<series::Model>, DbErr> {
-    Series::find()
-        .filter(series::Column::Slug.eq(slug))
-        .one(db)
-        .await
-}
-
-/// Find an existing series by slug, or create a new one if it doesn't exist.
-async fn find_or_create_series(
-    db: &DatabaseConnection,
-    slug: &str,
-    title: &str,
-    anidb_id: Option<i32>,
-) -> Result<series::Model, DbErr> {
-    if slug.trim().is_empty() || title.trim().is_empty() {
-        return Err(DbErr::Custom("slug and title cannot be empty".to_string()));
-    }
-
-    if let Some(existing) = find_by_slug(db, slug).await? {
-        return Ok(existing);
-    }
-
-    series::ActiveModel {
-        id: Set(Uuid::new_v4()),
-        title: Set(title.to_string()),
-        slug: Set(slug.to_string()),
-        last_fetched: Set(Some(chrono::Local::now())),
-        anidb_id: Set(anidb_id),
-        anime_type: Set(None),
-        episode_count: Set(None),
-        start_date: Set(None),
-        end_date: Set(None),
-        title_ja: Set(None),
-        description: Set(None),
-        official_url: Set(None),
-    }
-    .insert(db)
-    .await
-}
-
-/// Insert multiple episodes in one statement, skipping any (show_id, episode_num)
-/// that already exists. Returns (created, skipped) counts.
-async fn create_episodes(
-    db: &DatabaseConnection,
-    models: Vec<episode::ActiveModel>,
-) -> Result<(u64, u64), DbErr> {
-    if models.is_empty() {
-        return Ok((0, 0));
-    }
-
-    let show_ids: HashSet<Uuid> = models
-        .iter()
-        .filter_map(|m| match &m.show_id {
-            Set(id) => Some(*id),
-            _ => None,
+pub(super) async fn directory(state: &AppState) -> Result<Vec<(String, String)>> {
+    let html = page(state, BASE).await?;
+    let dom = Html::parse_document(&html);
+    let links = Selector::parse("a[href^='/shows/']").unwrap();
+    let items: Vec<_> = dom
+        .select(&links)
+        .filter_map(|a| {
+            let key = slug(a.attr("href")?.strip_prefix("/shows/")?).ok()?;
+            let title = a.text().collect::<String>().trim().to_owned();
+            (!title.is_empty()).then(|| (title, key.to_owned()))
         })
         .collect();
+    if items.is_empty() {
+        return Err(NO_GUIDE);
+    }
+    Ok(items)
+}
 
-    let existing_keys: HashSet<(Uuid, i32)> = Episode::find()
-        .filter(episode::Column::ShowId.is_in(show_ids))
-        .all(db)
+pub(super) struct Guide {
+    pub poster: Option<String>,
+    pub title: String,
+    pub episodes: BTreeMap<i32, Entry>,
+}
+
+pub(super) struct Entry {
+    pub title: String,
+    pub kind: EpisodeType,
+    pub date: Option<NaiveDate>,
+}
+
+pub(super) async fn download(state: &AppState, key: &str) -> Result<Guide> {
+    parse(&page(state, &format!("{BASE}/{}", slug(key)?)).await?)
+}
+
+fn parse(body: &str) -> Result<Guide> {
+    let dom = Html::parse_document(body);
+    let selector = |s: &str| Selector::parse(s).unwrap();
+    let heading = dom
+        .select(&selector("h1"))
+        .next()
+        .ok_or(NO_GUIDE)?
+        .text()
+        .collect::<String>();
+    let title = heading
+        .trim()
+        .trim_end_matches(" Filler List")
+        .trim()
+        .to_string();
+    let mut episodes = BTreeMap::new();
+    let mut ambiguous = std::collections::HashSet::new();
+    let [number, name, kind, date] = ["td.Number", "td.Title", "td.Type", "td.Date"].map(selector);
+    let cell = selector("td");
+    for row in dom.select(&selector("table.EpisodeList tr")) {
+        if row.select(&cell).next().is_none() {
+            continue;
+        }
+        let field = |s: &Selector| {
+            row.select(s)
+                .next()
+                .map(|el| el.text().collect::<String>().trim().to_owned())
+                .unwrap_or_default()
+        };
+        let num = field(&number)
+            .parse::<i32>()
+            .ok()
+            .filter(|n| *n >= 0)
+            .ok_or(NO_GUIDE)?;
+        // Some shows start with a prologue. Never shift the regular episode numbers.
+        if num == 0 {
+            continue;
+        }
+        let entry = Entry {
+            title: field(&name),
+            date: NaiveDate::parse_from_str(&field(&date), "%Y-%m-%d").ok(),
+            kind: match field(&kind).as_str() {
+                "Manga Canon" => EpisodeType::Canon,
+                "Anime Canon" => EpisodeType::AnimeCanon,
+                "Filler" => EpisodeType::Filler,
+                "Mixed Canon/Filler" => EpisodeType::Mixed,
+                _ => EpisodeType::Unknown,
+            },
+        };
+        if episodes.insert(num, entry).is_some() {
+            ambiguous.insert(num);
+        }
+    }
+    // Neither title nor date can be trusted for a duplicated number. Keep
+    // the position Unknown instead of throwing away every other episode.
+    if episodes.len() == ambiguous.len() {
+        return Err(NO_GUIDE);
+    }
+    for number in ambiguous {
+        episodes.insert(
+            number,
+            Entry {
+                title: "Conflicting guide entries".into(),
+                kind: EpisodeType::Unknown,
+                date: None,
+            },
+        );
+    }
+    if title.is_empty() || episodes.is_empty() {
+        return Err(NO_GUIDE);
+    }
+    let poster = dom
+        .select(&selector(".field-name-field-image img"))
+        .find_map(|img| img.attr("src"))
+        .filter(|url| url.starts_with("https://www.animefillerlist.com/sites/default/files/"))
+        .map(String::from);
+    Ok(Guide {
+        title,
+        episodes,
+        poster,
+    })
+}
+
+// Replace one validated guide as a unit, retaining IDs and complementary AniDB fields.
+pub(super) async fn save(
+    db: &DatabaseConnection,
+    key: &str,
+    guide: Guide,
+    aid: Option<i32>,
+) -> Result<series::Model> {
+    let tx = db.begin().await?;
+    let existing = series::Entity::find()
+        .filter(series::Column::Slug.eq(key))
+        .one(&tx)
+        .await?;
+    let new = existing.is_none();
+    let mut show = existing
+        .map(series::ActiveModel::from)
+        .unwrap_or_else(|| series::ActiveModel {
+            id: Set(Uuid::new_v4()),
+            slug: Set(key.to_owned()),
+            ..Default::default()
+        });
+    show.title = Set(guide.title);
+    if guide.poster.is_some() {
+        show.poster_url = Set(guide.poster);
+    }
+    show.last_fetched = Set(Some(chrono::Local::now()));
+    show.episode_count = Set(Some(guide.episodes.len() as i32));
+    if aid.is_some() {
+        show.anidb_id = Set(aid);
+    }
+    let show = if new {
+        show.insert(&tx).await?
+    } else {
+        show.update(&tx).await?
+    };
+    let filter = episode::Column::ShowId.eq(show.id);
+    let mut old: HashMap<_, _> = episode::Entity::find()
+        .filter(filter.clone())
+        .all(&tx)
         .await?
         .into_iter()
-        .map(|ep| (ep.show_id, ep.episode_num))
+        .map(|e| (e.episode_num, e))
         .collect();
-
-    let total = models.len();
-    let new_episodes: Vec<episode::ActiveModel> = models
+    if old.keys().any(|n| !guide.episodes.contains_key(n)) {
+        return Err(Error(
+            "The new guide looks incomplete. Kept the saved version.",
+        ));
+    }
+    let models: Vec<_> = guide
+        .episodes
         .into_iter()
-        .filter(|m| match (&m.show_id, &m.episode_num) {
-            (Set(id), Set(num)) => !existing_keys.contains(&(*id, *num)),
-            _ => false,
+        .map(|(number, entry)| {
+            let prior = old.remove(&number);
+            let mut row =
+                prior
+                    .map(episode::ActiveModel::from)
+                    .unwrap_or_else(|| episode::ActiveModel {
+                        id: Set(Uuid::new_v4()),
+                        show_id: Set(show.id),
+                        episode_num: Set(number),
+                        ..Default::default()
+                    });
+            row.title = Set(Some(entry.title));
+            row.episode_type = Set(entry.kind.into());
+            if entry.date.is_some() {
+                row.airdate = Set(entry.date);
+            }
+            row
         })
         .collect();
+    episode::Entity::delete_many()
+        .filter(filter)
+        .exec(&tx)
+        .await?;
+    for chunk in models.chunks(100) {
+        episode::Entity::insert_many(chunk.to_vec())
+            .exec(&tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(show)
+}
 
-    let created = new_episodes.len() as u64;
-    let skipped = (total - new_episodes.len()) as u64;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    if !new_episodes.is_empty() {
-        Episode::insert_many(new_episodes).exec(db).await?;
+    #[test]
+    fn only_animefillerlist_show_pages() {
+        for input in [
+            "",
+            "..",
+            "https://evil.invalid/shows/a",
+            "https://www.animefillerlist.com@evil.invalid/shows/a",
+            "a/b",
+            "%2f",
+            "%2E%2e",
+            "x?url=a",
+            "x#y",
+            "%",
+        ] {
+            assert!(slug(input).is_err(), "{input}");
+        }
+        assert_eq!(
+            slug("https://www.animefillerlist.com/shows/naruto/").unwrap(),
+            "naruto"
+        );
+        assert!(slug("pok%C3%A9mon-journeys").is_ok());
     }
 
-    Ok((created, skipped))
+    fn fixture(num: &str, kind: &str) -> String {
+        format!("<h1>Test Filler List</h1><table class=EpisodeList><tr><td class=Number>{num}</td><td class=Title>Title</td><td class=Type>{kind}</td><td class=Date>2023-01-03</td></tr></table>")
+    }
+
+    #[test]
+    fn posters_are_scoped_to_the_guide_and_trusted_host() {
+        let url = "https://www.animefillerlist.com/sites/default/files/styles/anime_poster/public/show.jpg";
+        let body = format!(
+            "<div class='field-name-field-image'><img src='{url}'></div>{}",
+            fixture("1", "Filler")
+        );
+        assert_eq!(parse(&body).unwrap().poster.as_deref(), Some(url));
+        assert!(
+            parse(&body.replace("www.animefillerlist.com", "example.org"))
+                .unwrap()
+                .poster
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn parse_validates_rows() {
+        assert!(parse("<h1>Challenge</h1>").is_err());
+        for num in ["0", "-1", "?", "1.5"] {
+            assert!(parse(&fixture(num, "Filler")).is_err());
+        }
+        let html = fixture("1", "New type");
+        assert!(parse(&html.repeat(2)).is_err());
+        let guide = parse(&html.replace("2023-01-03", "TBA")).unwrap();
+        assert_eq!(guide.episodes[&1].kind, EpisodeType::Unknown);
+        assert_eq!(guide.episodes[&1].date, None);
+    }
+
+    #[test]
+    fn prologue_and_conflicting_numbers_do_not_shift_other_episodes() {
+        let html = fixture("0", "Anime Canon")
+            + &fixture("127", "Filler")
+            + &fixture("128", "Manga Canon")
+            + &fixture("128", "Mixed Canon/Filler")
+            + &fixture("129", "Manga Canon");
+        let guide = parse(&html).unwrap();
+        assert_eq!(guide.episodes.len(), 3);
+        assert_eq!(guide.episodes[&127].kind, EpisodeType::Filler);
+        assert_eq!(guide.episodes[&128].kind, EpisodeType::Unknown);
+        assert_eq!(guide.episodes[&128].date, None);
+        assert_eq!(guide.episodes[&129].kind, EpisodeType::Canon);
+    }
+
+    #[tokio::test]
+    async fn repeated_import_repairs_classification_and_preserves_metadata() {
+        let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+        db.get_schema_registry("entity::*").sync(&db).await.unwrap();
+        let first = save(&db, "test", parse(&fixture("1", "Filler")).unwrap(), None)
+            .await
+            .unwrap();
+        let old = episode::Entity::find().one(&db).await.unwrap().unwrap();
+        let id = old.id;
+        let mut row: episode::ActiveModel = old.into();
+        row.length = Set(Some(24));
+        row.update(&db).await.unwrap();
+        let second = save(
+            &db,
+            "test",
+            parse(&fixture("1", "Mixed Canon/Filler")).unwrap(),
+            Some(7),
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.id, second.id);
+        assert_eq!(second.anidb_id, Some(7));
+        let list = episode::Entity::find().all(&db).await.unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, id);
+        assert_eq!(list[0].length, Some(24));
+        assert_eq!(list[0].episode_type, episode::EpisodeType::MixedCanon);
+        assert_eq!(list[0].airdate.unwrap().to_string(), "2023-01-03");
+    }
 }

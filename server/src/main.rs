@@ -1,5 +1,11 @@
-use app::*;
-use axum::Router;
+use app::{api::anidb::normalize_title, *};
+use axum::{
+    extract::Request,
+    http::{header, Method, StatusCode},
+    middleware::{self, Next},
+    response::Response,
+    Router,
+};
 use chrono::Local;
 use entity::{
     anidb_dump_meta, anidb_title,
@@ -8,7 +14,7 @@ use entity::{
 use flate2::read::GzDecoder;
 use leptos::{logging::log, prelude::*};
 use leptos_axum::{generate_route_list, LeptosRoutes};
-use sea_orm::{prelude::*, ConnectOptions, Database, Set};
+use sea_orm::{prelude::*, ConnectOptions, Database, Set, TransactionTrait};
 use std::io::Read;
 use std::time::Duration;
 
@@ -20,17 +26,8 @@ async fn main() {
     dotenvy::dotenv().ok();
 
     log!("=== Seiten startup ===");
-    let db_url = match std::env::var("DATABASE_URL") {
-        Ok(val) => val,
-        Err(e) => {
-            panic!(
-                "DATABASE_URL must be set in .env file or environment: {}",
-                e
-            );
-        }
-    };
-
-    log!("Connecting to database: {}", db_url);
+    let db_url =
+        std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite://db.sqlite?mode=rwc".to_string());
     let mut db_opt = ConnectOptions::new(&db_url);
     db_opt
         .max_connections(10)
@@ -53,18 +50,33 @@ async fn main() {
         }
     }
 
-    // Check if we need to refresh the AniDB titles dump
-    if let Err(e) = sync_anidb_titles(&db).await {
-        panic!("Failed to sync AniDB titles: {}", e);
+    // Older databases may contain duplicates from concurrent manual scrapes.
+    // Retain those rows until their guide is refreshed, rather than deleting data.
+    if let Err(e) = db.execute_unprepared(
+        "CREATE UNIQUE INDEX IF NOT EXISTS episodes_show_number ON episodes(show_id, episode_num)"
+    ).await {
+        eprintln!("Could not enforce unique guide numbers: {e}");
     }
+
+    // The saved library remains usable while the title cache refreshes.
+    let catalog = db.clone();
+    let refresh = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    let guard = refresh.clone().lock_owned().await;
+    tokio::spawn(async move {
+        let _guard = guard;
+        if let Err(e) = sync_anidb_titles(&catalog).await {
+            eprintln!("AniDB unavailable, using cached titles: {e}");
+        }
+    });
 
     let conf = get_configuration(None).unwrap();
     let addr = conf.leptos_options.site_addr;
     let leptos_options = conf.leptos_options;
-    let app_state = AppState::new(leptos_options.clone(), db.clone());
+    let app_state = AppState::new(leptos_options.clone(), db, refresh);
     let routes = generate_route_list(App);
 
     let app = Router::new()
+        .route("/posters/{key}", axum::routing::get(api::plex::poster))
         .leptos_routes_with_context(
             &app_state,
             routes,
@@ -80,15 +92,36 @@ async fn main() {
         .fallback(leptos_axum::file_and_error_handler::<AppState, _>(|opts| {
             shell(opts)
         }))
+        .layer(middleware::from_fn(same_origin))
         .with_state(app_state);
 
-    // run our app with hyper
-    // `axum::Server` is a re-export of `hyper::Server`
     log!("=== Ready - listening on http://{} ===", &addr);
     let listener = tokio::net::TcpListener::bind(&addr).await.unwrap();
     axum::serve(listener, app.into_make_service())
         .await
         .unwrap();
+}
+
+// A page on another origin must not submit changes through the local Plex session.
+async fn same_origin(req: Request, next: Next) -> Result<Response, StatusCode> {
+    if req.method() == Method::POST {
+        let headers = req.headers();
+        let foreign = match headers.get("sec-fetch-site") {
+            Some(site) => site != "same-origin" && site != "none",
+            None => headers.get(header::ORIGIN).is_some_and(|origin| {
+                let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+                let source = origin.to_str().ok().and_then(|s| {
+                    s.strip_prefix("https://")
+                        .or_else(|| s.strip_prefix("http://"))
+                });
+                source.is_none() || source != host
+            }),
+        };
+        if foreign {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    Ok(next.run(req).await)
 }
 
 /// Check if we should fetch a fresh AniDB dump based on the last fetch time.
@@ -104,7 +137,9 @@ fn should_fetch_dump(meta: Option<&anidb_dump_meta::Model>) -> bool {
 /// Downloads and parses the gzipped dump file if more than 24 hours have passed.
 /// This will be called at server startup.
 /// We are using Box<dyn Error> for simplicity in error handling since the function can fail in multiple ways.
-async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::error::Error>> {
+async fn sync_anidb_titles(
+    db: &DatabaseConnection,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     log!("AniDB titles dump:");
     let existing_meta = AnidbDumpMeta::find()
         .filter(anidb_dump_meta::Column::DumpName.eq(DUMP_NAME))
@@ -123,8 +158,8 @@ async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::e
     }
 
     log!("  downloading from {}", ANIDB_DUMP_URL);
-    // Using AppState won't work here because this function is called at startup
     let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
         .user_agent("Seiten/1.0")
         .build()?;
 
@@ -172,6 +207,7 @@ async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::e
 
         let language = parts[2].to_string();
         let title = parts[3].to_string();
+        let normalized_title = normalize_title(&title);
 
         let title_type_enum = match title_type {
             1 => TitleType::Primary,
@@ -187,19 +223,24 @@ async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::e
             title_type: Set(title_type_enum),
             language: Set(language),
             title: Set(title),
+            normalized_title: Set(normalized_title),
         };
 
         titles.push(new_title);
     }
     log!("  parsed {} titles", titles.len());
 
-    // Clear existing titles only once we've successfully parsed the new ones.
+    let previous = existing_meta
+        .as_ref()
+        .and_then(|m| m.entry_count)
+        .unwrap_or(0);
+    if titles.len() < 1000 || (titles.len() as i32) < previous * 9 / 10 {
+        return Err("Empty or truncated AniDB title dump".into());
+    }
+    let tx = db.begin().await?;
+    let db = &tx;
     AnidbTitle::delete_many().exec(db).await?;
 
-    // Insert the parsed titles. The old code ran one INSERT per row, so importing
-    // ~97k titles took minutes on startup. Batching with `insert_many` cuts that to
-    // seconds — but SQLite limits bind parameters per statement, so the rows go in
-    // bounded chunks. At 5 columns/row, 1000 rows = 5000 params, well under the limit.
     const INSERT_CHUNK: usize = 1000;
     let entry_count = titles.len() as i32;
     for chunk in titles.chunks(INSERT_CHUNK) {
@@ -231,5 +272,6 @@ async fn sync_anidb_titles(db: &DatabaseConnection) -> Result<(), Box<dyn std::e
         }
     }
 
+    tx.commit().await?;
     Ok(())
 }

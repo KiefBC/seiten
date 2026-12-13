@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false, column_type = "Text")]
     pub id: Uuid,
-    pub dump_name: String,                   // e.g., "anime-titles" to identify which dump
-    pub last_fetched: Option<DateTime>,      // When we last downloaded the dump
-    pub dump_created: Option<String>,        // The "# created:" timestamp from the dump header
-    pub entry_count: Option<i32>,            // Number of entries imported from the dump
+    pub dump_name: String, // e.g., "anime-titles" to identify which dump
+    pub last_fetched: Option<DateTime>, // When we last downloaded the dump
+    pub dump_created: Option<String>, // The "# created:" timestamp from the dump header
+    pub entry_count: Option<i32>, // Number of entries imported from the dump
 }
 
 impl ActiveModelBehavior for ActiveModel {}
