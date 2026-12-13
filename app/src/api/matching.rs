@@ -98,6 +98,7 @@ pub(super) fn guide_episode(row: &episode::Model) -> Episode {
         title: row.title.clone().unwrap_or_default(),
         airdate: row.airdate,
         minutes: row.length,
+        files: vec![],
         kind: match row.episode_type {
             Stored::Canon => EpisodeType::Canon,
             Stored::AnimeCanon => EpisodeType::AnimeCanon,
@@ -227,6 +228,7 @@ pub(super) fn classify(items: &[Item], guide: &[Episode]) -> Vec<Episode> {
             let source = source.filter(|ep| !ep.absolute.is_some_and(|n| ambiguous.contains(&n)));
             Episode {
                 season: item.parent_index,
+                files: item.files.clone(),
                 number: item.index,
                 absolute: source.and_then(|ep| ep.absolute),
                 title: if item.title.is_empty() {
@@ -322,6 +324,7 @@ mod tests {
                 },
                 airdate: NaiveDate::from_ymd_opt(2020, 1, if n == 5 { 4 } else { n as u32 }),
                 minutes: None,
+                files: vec![],
             })
             .collect();
         let item = |s, n, d| Item {
@@ -357,6 +360,7 @@ mod tests {
                 absolute: Some(n),
                 airdate: NaiveDate::from_ymd_opt(2022, 1, n as u32),
                 minutes: None,
+                files: vec![],
                 kind: EpisodeType::Canon,
             })
             .collect();
@@ -387,6 +391,7 @@ mod tests {
                 absolute: Some(n),
                 airdate: NaiveDate::from_ymd_opt(2010, 7, if n == 168 { 15 } else { 22 }),
                 minutes: None,
+                files: vec![],
                 kind: EpisodeType::Canon,
             })
             .collect();

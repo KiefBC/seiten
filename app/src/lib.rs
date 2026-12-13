@@ -10,7 +10,9 @@ pub use types::*;
 
 #[cfg(feature = "ssr")]
 pub mod api;
+mod discovery;
 mod ui;
+pub use discovery::{Discovery, Pick, ShowInfo};
 #[cfg(feature = "ssr")]
 use std::sync::Arc;
 #[cfg(feature = "ssr")]
@@ -38,6 +40,7 @@ pub struct AppState {
     writer: Arc<Mutex<()>>,
     anidb_requests: Arc<Mutex<tokio::time::Instant>>,
     job: Arc<Mutex<Job>>,
+    discovery: Arc<api::discovery::Cache>,
 }
 
 #[cfg(feature = "ssr")]
@@ -60,6 +63,7 @@ impl AppState {
             http,
             refresh,
             job: Default::default(),
+            discovery: Default::default(),
             writer: Default::default(),
             anidb_requests: Arc::new(Mutex::new(tokio::time::Instant::now())),
         }
@@ -81,6 +85,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                     crossorigin="anonymous"
                 />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
+                <script type="module" src="/rails.js"></script>
                 <AutoReload options=options.clone() />
                 <HydrationScripts options />
                 <MetaTags />
@@ -115,6 +120,21 @@ pub fn App() -> impl IntoView {
 #[server]
 async fn get_library() -> Result<Library, ServerFnError> {
     Ok(api::library::library(&expect_context::<AppState>()).await?)
+}
+
+#[server]
+async fn get_discovery() -> Result<Discovery, ServerFnError> {
+    Ok(api::discovery::home(&expect_context::<AppState>()).await?)
+}
+
+#[server]
+async fn get_suggestions(tag: String) -> Result<Vec<Pick>, ServerFnError> {
+    Ok(api::discovery::suggestions(&expect_context::<AppState>(), &tag).await?)
+}
+
+#[server]
+async fn get_show_info(id: String) -> Result<ShowInfo, ServerFnError> {
+    Ok(api::discovery::info(&expect_context::<AppState>(), &id).await?)
 }
 
 #[server]

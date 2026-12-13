@@ -1,4 +1,10 @@
+mod tags;
+use tags::{TagPage, TagPicker, Tags};
+mod details;
+use details::{Detail, EpisodeRow};
+mod discover;
 use crate::*;
+use discover::Discover;
 use leptos::reactive::spawn_local;
 use leptos_router::hooks::{use_navigate, use_query_map};
 
@@ -14,6 +20,13 @@ const GUIDES: [(&str, &str); 6] = [
 #[component]
 fn Icon(name: &'static str) -> impl IntoView {
     let path = match name {
+        "tag" => "M3 4v8l9 9 9-9-9-9H4a1 1 0 0 0-1 1ZM8 8h.01",
+        "home" => "M3 10 12 3l9 7v10h-6v-7H9v7H3Z",
+        "pause" => "M8 5v14m8-14v14",
+        "play" => "M7 4v16l12-8Z",
+        "external" => "M8 16 19 5M9 5h10v10",
+        "star" => "m12 3 2.8 5.8 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.7l6.2-.9Z",
+        "down" => "m6 9 6 6 6-6",
         "sync" => "M20 11a8 8 0 0 0-14-4L3 10m0-6v6h6m-5 3a8 8 0 0 0 14 4l3-3m0 6v-6h-6",
         "book" => "M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14",
         "library" => "M4 4v16m4-16v16m4-15v15m3-16 5 15",
@@ -192,7 +205,11 @@ pub fn HomePage() -> impl IntoView {
 fn Dashboard(initial: Library) -> impl IntoView {
     let ui = Controls {
         busy: RwSignal::new(initial.job.running),
-        job: RwSignal::new(initial.job.clone()),
+        job: RwSignal::new(if initial.job.running || initial.job.error {
+            initial.job.clone()
+        } else {
+            Job::default()
+        }),
         data: RwSignal::new(initial),
         setup: RwSignal::new(false),
     };
@@ -203,7 +220,28 @@ fn Dashboard(initial: Library) -> impl IntoView {
         query.with(|q| q.get("tab").as_deref() == Some("guides"))
             || selected.get().is_some_and(|s| s.starts_with("guide:"))
     });
+    let home = Memo::new(move |_| {
+        selected.get().is_none()
+            && !guides.get()
+            && query.with(|q| q.get("tab").as_deref() != Some("library"))
+    });
     let configured = move || ui.data.with(|d| d.configured);
+    let finished = move || {
+        !ui.busy.get()
+            && ui
+                .job
+                .with(|j| !j.running && !j.error && !j.message.is_empty())
+    };
+    Effect::new(move |_| {
+        if finished() {
+            if let Ok(timer) = set_timeout_with_handle(
+                move || ui.job.update(|job| job.message.clear()),
+                std::time::Duration::from_millis(4000),
+            ) {
+                on_cleanup(move || timer.clear());
+            }
+        }
+    });
     Effect::new(move |_| {
         if ui.job.get_untracked().running {
             ui.poll();
@@ -217,7 +255,11 @@ fn Dashboard(initial: Library) -> impl IntoView {
                     "Seiten"
                 </a>
                 <nav aria-label="Main">
-                    <a class:active=move || !guides.get() href="/">
+                    <a class:active=move || home.get() href="/">
+                        <Icon name="home" />
+                        "Home"
+                    </a>
+                    <a class:active=move || !home.get() && !guides.get() href="/?tab=library">
                         <Icon name="library" />
                         "Library"
                     </a>
@@ -226,14 +268,22 @@ fn Dashboard(initial: Library) -> impl IntoView {
                         "Guides"
                     </a>
                 </nav>
+                <Show when=move || home.get()>
+                    <div class="quick-sync">
+                        <SyncButton />
+                    </div>
+                </Show>
                 <button
                     class="status"
+                    aria-label=move || if configured() { "Plex configured" } else { "Set up Plex" }
                     class:ready=configured
                     aria-expanded=move || ui.setup.get().to_string()
                     on:click=move |_| ui.setup.update(|v| *v = !*v)
                 >
                     <i />
-                    {move || if configured() { "Plex configured" } else { "Set up Plex" }}
+                    <span>
+                        {move || if configured() { "Plex configured" } else { "Set up Plex" }}
+                    </span>
                     <Icon name="server" />
                 </button>
             </div>
@@ -270,11 +320,14 @@ fn Dashboard(initial: Library) -> impl IntoView {
                             view! {
                                 <div class="wrap section">
                                     <h2>"Series unavailable"</h2>
-                                    <a href="/">"Go to library"</a>
+                                    <a href="/?tab=library">"Go to library"</a>
                                 </div>
                             }
                                 .into_any()
                         };
+                    }
+                    if home.get() {
+                        return view! { <Discover shows=data.shows.clone() /> }.into_any();
                     }
                     let tab = guides.get();
                     let shows: Vec<_> = data
@@ -283,12 +336,23 @@ fn Dashboard(initial: Library) -> impl IntoView {
                         .filter(|s| s.plex != tab)
                         .cloned()
                         .collect();
+                    if !tab {
+                        if let Some(tag) = query.with(|q| q.get("tag")) {
+                            let from = query.with(|q| q.get("from"));
+                            return view! { <TagPage tag=tag from=from shows=shows /> }.into_any();
+                        }
+                    }
                     view! { <Collection guides=tab shows=shows synced=data.synced.clone() /> }
                         .into_any()
                 })
         }}
         <Show when=move || !ui.job.with(|j| j.message.is_empty())>
-            <div class="notice" role="status" class:error=move || ui.job.with(|j| j.error)>
+            <div
+                class="notice"
+                role="status"
+                class:finished=finished
+                class:error=move || ui.job.with(|j| j.error)
+            >
                 <span class:spinning=move || {
                     ui.busy.get()
                 }>
@@ -317,7 +381,6 @@ fn Dashboard(initial: Library) -> impl IntoView {
 
 #[component]
 fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl IntoView {
-    let ui = expect_context::<Controls>();
     let total = shows.len();
     let count: usize = shows.iter().map(|s| s.total).sum();
     let canon: usize = shows.iter().map(|s| s.canon).sum();
@@ -330,7 +393,9 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
                 <h1>{if guides { "Episode guides" } else { "Anime library" }}</h1>
                 {if guides {
                     view! {
-                        <p>"Save a guide from AnimeFillerList to browse episodes without Plex."</p>
+                        <p>
+                            "Save an AnimeFillerList guide or open a matched series to create a canon playlist."
+                        </p>
                         <Import />
                     }
                         .into_any()
@@ -363,22 +428,7 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
                                 .into_any()
                         }}
                         <div class="actions">
-                            <button
-                                class="primary"
-                                disabled=move || ui.busy.get()
-                                on:click=move |_| ui.sync()
-                            >
-                                <span class:spinning=move || ui.job.with(|j| j.running)>
-                                    <Icon name="sync" />
-                                </span>
-                                {move || {
-                                    if ui.job.with(|j| j.running) {
-                                        "Syncing…"
-                                    } else {
-                                        "Sync Plex"
-                                    }
-                                }}
-                            </button>
+                            <SyncButton />
                             {synced.map(|s| view! { <small>{format!("Last sync · {s}")}</small> })}
                         </div>
                     }
@@ -397,6 +447,7 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
                                     <span class="total">{total}</span>
                                 </h2>
                                 <div class="tools">
+                                    {(!guides).then(|| view! { <TagPicker shows=shows /> })}
                                     <label class="search">
                                         <Icon name="search" />
                                         <input
@@ -405,8 +456,7 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
                                             aria-label="Search series"
                                             on:input=move |ev| search.set(event_target_value(&ev))
                                         />
-                                    </label>
-                                    <label class="sort">
+                                    </label> <label class="sort">
                                         <Icon name="sort" />
                                         <select
                                             aria-label="Sort series"
@@ -574,145 +624,90 @@ fn Featured(guides: bool) -> impl IntoView {
 fn Card(show: Summary) -> impl IntoView {
     let initial = show.title.chars().next().unwrap_or('?');
     let fallback = art(show.slug.as_deref());
-    let poster = show.poster.then(|| format!("/posters/{}", show.id));
-    let failed = RwSignal::new(false);
+    let poster = show.poster;
+    let alternate = show.guide_art;
     view! {
-        <a class="card" href=link(&show.id)>
-            <div class=fallback
-                .clone()>
-                {fallback
-                    .ends_with("fallback")
-                    .then(|| view! { <span class="letter">{initial}</span> })}
-                {poster
-                    .map(|src| {
-                        view! {
-                            <img
-                                loading="lazy"
-                                hidden=move || failed.get()
-                                on:error=move |_| failed.set(true)
-                                src=src
-                                alt=""
-                            />
-                        }
-                    })} {show.year.map(|year| view! { <span class="corner">{year}</span> })}
-            </div>
-            <strong>{show.title}</strong>
-            <small>
-                {format!("{} eps", show.total)}" · "
-                <span class:canon=(show.canon
-                    > 0)>
-                    {if show.slug.is_none() {
-                        "Unmatched".into()
-                    } else {
-                        format!("{} canon", show.canon)
-                    }}
-                </span>
-            </small>
-        </a>
-    }
-}
-
-#[component]
-fn Detail(show: Summary) -> impl IntoView {
-    let ui = expect_context::<Controls>();
-    let id = StoredValue::new(show.id.clone());
-    let episodes = Resource::new(move || id.get_value(), get_episodes);
-    let back = if show.plex { "/" } else { "/?tab=guides" };
-    let has_guide = show.slug.is_some();
-    let label = if show.plex { "Library" } else { "Guides" };
-    view! {
-        <div class="hero detail">
-            <div class="wrap intro">
-                <a href=back>
-                    <Icon name="back" />
-                    {label}
-                </a>
-                <h1>{show.title}</h1>
-                <div class="stats">
-                    {show.year.map(|year| view! { <span>{year}</span> })}
-                    <span>{format!("{} episodes", show.total)}</span>
-                    <span>{if show.plex { "Plex" } else { "AnimeFillerList" }}</span>
+        <div class="series-card">
+            <a class="card" href=link(&show.id)>
+                <div class=fallback
+                    .clone()>
+                    {fallback
+                        .ends_with("fallback")
+                        .then(|| view! { <span class="letter">{initial}</span> })}
+                    <Poster poster=poster alternate=alternate />
+                    {show.year.map(|year| view! { <span class="corner">{year}</span> })}
                 </div>
-                {if show.plex {
-                    view! {
-                        <div class="actions">
-                            <button
-                                class="primary"
-                                disabled=move || ui.busy.get() || show.canon == 0
-                                on:click=move |_| ui.playlist(id.get_value())
-                            >
-                                <Icon name="playlist" />
-                                "Create Plex playlist"
-                            </button>
-                            <small>{format!("{} canon episodes", show.canon)}</small>
-                        </div>
-                    }
-                        .into_any()
-                } else {
-                    view! {
-                        <button
-                            class="secondary"
-                            disabled=move || ui.busy.get()
-                            on:click=move |_| {
-                                ui.import(
-                                    id.get_value().trim_start_matches("guide:").to_owned(),
-                                    None,
-                                )
-                            }
-                        >
-                            <Icon name="sync" />
-                            "Refresh guide"
-                        </button>
-                    }
-                        .into_any()
-                }}
-            </div>
+                <strong>{show.title}</strong>
+                <small>
+                    {format!("{} eps", show.total)}" · "
+                    <span class:canon=(show.canon
+                        > 0)>
+                        {if show.slug.is_none() {
+                            "Unmatched".into()
+                        } else {
+                            format!("{} canon", show.canon)
+                        }}
+                    </span>
+                </small>
+            </a>
+            {(!show.tags.is_empty())
+                .then(|| view! { <Tags tags=show.tags source=show.id compact=true /> })}
         </div>
-        <div class="wrap content">
-            {show
-                .plex
-                .then(move || {
+    }
+    .into_any()
+}
+
+#[component]
+fn Poster(poster: Option<String>, alternate: Option<String>) -> impl IntoView {
+    let mut images = poster
+        .into_iter()
+        .chain(alternate)
+        .collect::<Vec<_>>()
+        .into_iter();
+    let src = RwSignal::new(images.next());
+    let fallback = StoredValue::new(images.next());
+    view! {
+        {move || {
+            src.get()
+                .map(|url| {
                     view! {
-                        <details open=!has_guide>
-                            <summary>
-                                {if let Some(key) = show.slug {
-                                    format!("Matched guide · {key}")
-                                } else {
-                                    "No matching guide · Link one manually".to_owned()
-                                }}
-                            </summary>
-                            <p>
-                                "Choose a saved guide or enter an AnimeFillerList URL. Seiten will keep this match on future syncs."
-                            </p>
-                            <Import show=show.id />
-                        </details>
-                    }
-                })}
-            <Suspense fallback=|| {
-                view! { <p>"Loading episodes…"</p> }
-            }>
-                {move || {
-                    episodes
-                        .get()
-                        .map(|r| match r {
-                            Ok(items) => view! { <EpisodeList items=items /> }.into_any(),
-                            Err(_) => {
-                                view! {
-                                    <p role="alert">
-                                        "Couldn’t load episodes. Refresh to try again."
-                                    </p>
-                                }
-                                    .into_any()
+                        <img
+                            loading="lazy"
+                            referrerpolicy="no-referrer"
+                            src=url
+                            alt=""
+                            on:error=move |_| {
+                                src.set(fallback.try_update_value(Option::take).flatten())
                             }
-                        })
-                }}
-            </Suspense>
-        </div>
+                        />
+                    }
+                })
+        }}
     }
 }
 
 #[component]
-fn EpisodeList(items: Vec<Episode>) -> impl IntoView {
+fn SyncButton() -> impl IntoView {
+    let ui = expect_context::<Controls>();
+    view! {
+        <button
+            class="primary"
+            aria-label=move || if ui.job.with(|j| j.running) { "Syncing…" } else { "Sync Plex" }
+            disabled=move || ui.busy.get()
+            on:click=move |_| ui.sync()
+        >
+            <span class:spinning=move || ui.job.with(|j| j.running)>
+                <Icon name="sync" />
+            </span>
+            <span class="sync-label">
+                {move || if ui.job.with(|j| j.running) { "Syncing…" } else { "Sync Plex" }}
+            </span>
+        </button>
+    }
+}
+
+#[component]
+fn EpisodeList(items: Vec<Episode>, plex: bool) -> impl IntoView {
     use EpisodeType::*;
     let initial = items
         .iter()
@@ -726,6 +721,11 @@ fn EpisodeList(items: Vec<Episode>) -> impl IntoView {
             .filter(|e| kind.is_none_or(|k| k == e.kind.group()))
             .count()
     });
+    // Plex supplies season and episode order. Reverse only this view's copy.
+    let mut items = items;
+    if plex {
+        items.reverse();
+    }
     let items = StoredValue::new(items);
     view! {
         <div class="toolbar episodes">
@@ -757,35 +757,7 @@ fn EpisodeList(items: Vec<Episode>) -> impl IntoView {
                         let rows = all
                             .iter()
                             .filter(|e| selected.is_none_or(|k| e.kind.group() == k))
-                            .map(|ep| {
-                                let num = match (ep.season, ep.number) {
-                                    (Some(s), Some(n)) => format!("S{s:02} E{n:02}"),
-                                    (_, Some(n)) => format!("EP {n:02}"),
-                                    _ => "—".to_owned(),
-                                };
-                                view! {
-                                    <li>
-                                        <span class="number">{num}</span>
-                                        <strong>
-                                            {if ep.title.is_empty() {
-                                                "Untitled".into()
-                                            } else {
-                                                ep.title.clone()
-                                            }}
-                                        </strong>
-                                        <time>
-                                            {ep.airdate.map(|d| d.format("%b %-d, %Y").to_string())}
-                                        </time>
-                                        <span class="minutes">
-                                            {ep.minutes.map(|n| format!("{n} min"))}
-                                        </span>
-                                        <span class=format!("kind {}", ep.kind.group().label())>
-                                            <i />
-                                            {ep.kind.label()}
-                                        </span>
-                                    </li>
-                                }
-                            })
+                            .map(|ep| view! { <EpisodeRow ep=ep.clone() plex=plex /> })
                             .collect::<Vec<_>>();
                         if rows.is_empty() {
                             view! { <li class="empty">"No episodes in this view."</li> }.into_any()

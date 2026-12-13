@@ -11,6 +11,7 @@ pub struct Model {
     #[sea_orm(unique)]
     pub slug: String,
     pub title: String,
+    pub poster_url: Option<String>,
     pub last_fetched: Option<DateTimeLocal>,
     #[sea_orm(has_many)]
     pub episodes: HasMany<super::episode::Entity>,

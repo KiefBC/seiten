@@ -53,6 +53,15 @@ pub struct Episode {
     pub kind: EpisodeType,
     pub airdate: Option<NaiveDate>,
     pub minutes: Option<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<MediaFile>,
+}
+
+/// One playable part of a Plex episode. Server paths stay private.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct MediaFile {
+    pub name: Option<String>,
+    pub details: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -60,11 +69,13 @@ pub struct Summary {
     pub id: String,
     pub title: String,
     pub year: Option<i32>,
-    pub poster: bool,
+    pub poster: Option<String>,
+    pub guide_art: Option<String>,
     pub slug: Option<String>,
     pub total: usize,
     pub canon: usize,
     pub plex: bool,
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

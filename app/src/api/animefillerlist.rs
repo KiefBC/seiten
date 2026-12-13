@@ -74,6 +74,7 @@ pub(super) async fn directory(state: &AppState) -> Result<Vec<(String, String)>>
 }
 
 pub(super) struct Guide {
+    pub poster: Option<String>,
     pub title: String,
     pub episodes: BTreeMap<i32, Entry>,
 }
@@ -158,7 +159,16 @@ fn parse(body: &str) -> Result<Guide> {
     if title.is_empty() || episodes.is_empty() {
         return Err(NO_GUIDE);
     }
-    Ok(Guide { title, episodes })
+    let poster = dom
+        .select(&selector(".field-name-field-image img"))
+        .find_map(|img| img.attr("src"))
+        .filter(|url| url.starts_with("https://www.animefillerlist.com/sites/default/files/"))
+        .map(String::from);
+    Ok(Guide {
+        title,
+        episodes,
+        poster,
+    })
 }
 
 // Replace one validated guide as a unit, retaining IDs and complementary AniDB fields.
@@ -182,6 +192,9 @@ pub(super) async fn save(
             ..Default::default()
         });
     show.title = Set(guide.title);
+    if guide.poster.is_some() {
+        show.poster_url = Set(guide.poster);
+    }
     show.last_fetched = Set(Some(chrono::Local::now()));
     show.episode_count = Set(Some(guide.episodes.len() as i32));
     if aid.is_some() {
@@ -269,6 +282,22 @@ mod tests {
 
     fn fixture(num: &str, kind: &str) -> String {
         format!("<h1>Test Filler List</h1><table class=EpisodeList><tr><td class=Number>{num}</td><td class=Title>Title</td><td class=Type>{kind}</td><td class=Date>2023-01-03</td></tr></table>")
+    }
+
+    #[test]
+    fn posters_are_scoped_to_the_guide_and_trusted_host() {
+        let url = "https://www.animefillerlist.com/sites/default/files/styles/anime_poster/public/show.jpg";
+        let body = format!(
+            "<div class='field-name-field-image'><img src='{url}'></div>{}",
+            fixture("1", "Filler")
+        );
+        assert_eq!(parse(&body).unwrap().poster.as_deref(), Some(url));
+        assert!(
+            parse(&body.replace("www.animefillerlist.com", "example.org"))
+                .unwrap()
+                .poster
+                .is_none()
+        );
     }
 
     #[test]

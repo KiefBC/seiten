@@ -16,6 +16,8 @@ pub struct Model {
     pub slug: Option<String>,
     pub pinned: bool,
     pub episodes: String,
+    // Nullable for snapshots imported before library tags were introduced.
+    pub discovery: Option<String>,
     pub synced_at: DateTimeLocal,
 }
 

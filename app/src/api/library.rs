@@ -7,7 +7,7 @@ use sea_orm::{
 };
 
 use super::{
-    anidb, animefillerlist as afl,
+    anidb, animefillerlist as afl, discovery,
     matching::{self, Catalog},
     plex::{Item, Plex},
     Error, Result,
@@ -44,17 +44,26 @@ pub async fn library(state: &AppState) -> Result<Library> {
     }
     let mut saved = HashMap::new();
     let mut summaries = vec![];
+    // Guide IDs are slugs. The Plex poster route only accepts a real show key.
+    let mut posters = HashMap::new();
+    for show in &shows {
+        if let (Some(slug), Some(_)) = (&show.slug, &show.poster) {
+            posters.insert(slug.clone(), format!("/posters/{}", show.rating_key));
+        }
+    }
     for guide in guides {
         let list = episodes.remove(&guide.id).unwrap_or_default();
         summaries.push(Summary {
             id: format!("guide:{}", guide.slug),
             title: guide.title,
             year: guide.start_date.map(|d| chrono::Datelike::year(&d)),
-            poster: false,
+            poster: posters.remove(&guide.slug),
+            guide_art: guide.poster_url,
             slug: Some(guide.slug.clone()),
             total: list.len(),
             canon: canon(&list),
             plex: false,
+            tags: Vec::new(),
         });
         saved.insert(guide.slug, list);
     }
@@ -69,14 +78,16 @@ pub async fn library(state: &AppState) -> Result<Library> {
             .and_then(|s| saved.get(s))
             .map_or(0, |g| canon(&matching::classify(&items, g)));
         summaries.push(Summary {
+            poster: row.poster.map(|_| format!("/posters/{}", row.rating_key)),
             id: row.rating_key,
             title: row.title,
             year: row.year,
-            poster: row.poster.is_some(),
+            guide_art: None,
             slug: row.slug,
             total: items.len(),
             canon: count,
             plex: true,
+            tags: discovery::Metadata::read(row.discovery.as_deref()).display_tags(),
         });
     }
     summaries.sort_by_cached_key(|s| s.title.to_lowercase());
@@ -287,6 +298,17 @@ async fn sync(state: &AppState, plex: Plex) -> Result<String> {
             "No anime found while AnimeFillerList was offline. Check PLEX_LIBRARIES.",
         ));
     }
+    state.job.lock().await.message = "Matching series and fetching tags…".into();
+    let mut metadata = discovery::sync_tags(
+        state,
+        &catalog,
+        &pending
+            .iter()
+            .map(|(_, show, _, _)| show)
+            .collect::<Vec<_>>(),
+        &old,
+    )
+    .await;
     let mut rows = vec![];
     let mut tried = HashSet::new();
     let mut failures = 0;
@@ -317,7 +339,13 @@ async fn sync(state: &AppState, plex: Plex) -> Result<String> {
                 slug = None;
             }
         }
+        let info = metadata
+            .remove(&show.rating_key)
+            .ok_or(Error("Missing series metadata."))?;
         rows.push(plex_show::ActiveModel {
+            discovery: Set(Some(
+                serde_json::to_string(&info).map_err(|_| Error("Could not save tags."))?,
+            )),
             rating_key: Set(show.rating_key),
             section: Set(section),
             machine: Set(machine.clone()),

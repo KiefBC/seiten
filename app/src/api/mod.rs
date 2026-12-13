@@ -1,5 +1,6 @@
 pub mod anidb;
 pub mod animefillerlist;
+pub mod discovery;
 pub mod library;
 mod matching;
 pub mod plex;

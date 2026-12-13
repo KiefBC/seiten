@@ -10,10 +10,11 @@ use entity::plex_show;
 use reqwest::{Client, Method, RequestBuilder};
 use sea_orm::EntityTrait;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use url::Url;
 
 use super::{Error, Result};
-use crate::AppState;
+use crate::{AppState, MediaFile};
 
 const UNAVAILABLE: Error =
     Error("Could not reach Plex. Check PLEX_URL and your server connection.");
@@ -49,6 +50,12 @@ pub(super) struct Section {
     pub kind: String,
 }
 
+#[derive(Deserialize, Default)]
+pub(super) struct Guid {
+    #[serde(default)]
+    pub id: String,
+}
+
 #[derive(Deserialize, Serialize, Default)]
 pub(super) struct Tag {
     pub tag: String,
@@ -72,8 +79,164 @@ pub(super) struct Item {
     pub duration: Option<i64>,
     #[serde(rename = "Genre", default, skip_serializing_if = "Vec::is_empty")]
     pub genres: Vec<Tag>,
+    #[serde(rename = "Guid", default, skip_serializing)]
+    pub guids: Vec<Guid>,
     #[serde(rename = "Country", default, skip_serializing)]
     pub countries: Vec<Tag>,
+    // Never persist Plex's full file paths, resource keys or stream URLs.
+    #[serde(rename = "Media", default, skip_serializing)]
+    pub media: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<MediaFile>,
+}
+
+// Plex varies the type of optional fields between server versions and
+// scanners. A bad tag should drop that detail, not abort the library sync.
+fn text(value: &Value) -> Option<&str> {
+    value.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn number(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .or_else(|| text(value)?.parse().ok())
+        .filter(|n| *n > 0)
+}
+
+fn file_size(bytes: u64) -> String {
+    for (unit, scale) in [
+        ("TiB", 1u64 << 40),
+        ("GiB", 1 << 30),
+        ("MiB", 1 << 20),
+        ("KiB", 1 << 10),
+    ] {
+        if bytes >= scale {
+            let rounded = (bytes as f64 * 100.0 / scale as f64).round() / 100.0;
+            return format!("{rounded} {unit}");
+        }
+    }
+    format!("{bytes} B")
+}
+
+fn track_list(streams: &[Value], kind: u64, version: &Value) -> String {
+    let tracks: Vec<_> = streams
+        .iter()
+        .filter(|s| number(&s["streamType"]) == Some(kind))
+        .collect();
+    // Collections often omit stream details. The version describes the
+    // default audio track only, so don't apply it to alternate dubs.
+    let fallback = if kind == 2 && tracks.len() <= 1 {
+        version
+    } else {
+        &Value::Null
+    };
+    let tracks = if tracks.is_empty() {
+        vec![&Value::Null]
+    } else {
+        tracks
+    };
+    tracks
+        .into_iter()
+        .filter_map(|stream| {
+            let language = text(&stream["language"]).or_else(|| text(&stream["languageCode"]));
+            let codec = text(&stream["codec"]).or_else(|| text(&fallback["audioCodec"]));
+            let channels =
+                number(&stream["channels"]).or_else(|| number(&fallback["audioChannels"]));
+            let parts = [
+                language.map(str::to_owned),
+                codec.map(str::to_uppercase),
+                channels.map(|n| format!("{n} ch")),
+            ];
+            let description = parts.into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            (!description.is_empty()).then_some(description)
+        })
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+fn media_files(media: &Value) -> Vec<MediaFile> {
+    let mut files = vec![];
+    for version in media.as_array().into_iter().flatten() {
+        // Some Plex users can see media properties but not file paths.
+        let parts = version["Part"]
+            .as_array()
+            .map(Vec::as_slice)
+            .filter(|p| !p.is_empty())
+            .unwrap_or(&[Value::Null]);
+        for part in parts {
+            let name = text(&part["file"])
+                .filter(|s| !s.contains("://"))
+                .and_then(|s| s.rsplit(['/', '\\']).next())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let mut details = vec![];
+            let mut add = |label: &str, value: String| {
+                if !value.is_empty() {
+                    details.push((label.to_owned(), value));
+                }
+            };
+            if let (Some(w), Some(h)) = (number(&version["width"]), number(&version["height"])) {
+                add("Resolution", format!("{w} × {h}"));
+            } else if let Some(resolution) = text(&version["videoResolution"]) {
+                add("Resolution", resolution.to_uppercase());
+            }
+            let streams = part["Stream"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let video = streams.iter().find(|s| number(&s["streamType"]) == Some(1));
+            if let Some(codec) = text(&version["videoCodec"]).or_else(|| text(&video?["codec"])) {
+                add("Video", codec.to_uppercase());
+            }
+            if let Some(depth) = video.and_then(|s| number(&s["bitDepth"])) {
+                add("Bit depth", format!("{depth}-bit"));
+            }
+            if let Some(fps) = video
+                .and_then(|s| s["frameRate"].as_f64())
+                .filter(|n| *n > 0.0)
+            {
+                add("Frame rate", format!("{fps} fps"));
+            } else if let Some(rate) = text(&version["videoFrameRate"]) {
+                add("Frame rate", rate.to_owned());
+            }
+            add("Audio", track_list(streams, 2, version));
+            add("Subtitles", track_list(streams, 3, version));
+            if let Some(container) =
+                text(&part["container"]).or_else(|| text(&version["container"]))
+            {
+                add("Container", container.to_uppercase());
+            }
+            if let Some(rate) = number(&version["bitrate"]) {
+                add("Bitrate", format!("{rate} kbps"));
+            }
+            if let Some(bytes) = number(&part["size"]) {
+                add("Size", file_size(bytes));
+            }
+            let ms = number(&part["duration"]).or_else(|| {
+                if parts.len() == 1 {
+                    number(&version["duration"])
+                } else {
+                    None
+                }
+            });
+            if let Some(ms) = ms {
+                let seconds = ms / 1000;
+                add(
+                    "Duration",
+                    format!(
+                        "{}:{:02}:{:02}",
+                        seconds / 3600,
+                        seconds / 60 % 60,
+                        seconds % 60
+                    ),
+                );
+            }
+            if name.is_some() || !details.is_empty() {
+                files.push(MediaFile { name, details });
+            }
+        }
+    }
+    files
 }
 
 pub(super) struct Plex {
@@ -254,8 +417,11 @@ impl Plex {
     }
 
     pub async fn shows(&self, section: &Section) -> Result<Vec<Item>> {
-        self.items(&format!("/library/sections/{}/all", section.key))
-            .await
+        self.items(&format!(
+            "/library/sections/{}/all?includeGuids=1",
+            section.key
+        ))
+        .await
     }
 
     pub async fn episodes(&self, id: &str) -> Result<Vec<Item>> {
@@ -265,6 +431,9 @@ impl Plex {
         let mut items = self
             .items(&format!("/library/metadata/{id}/allLeaves"))
             .await?;
+        for episode in &mut items {
+            episode.files = media_files(&episode.media.take());
+        }
         items.sort_by_key(|e| (e.parent_index, e.index));
         Ok(items)
     }
@@ -383,6 +552,84 @@ pub async fn poster(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_retains_versions_parts_and_streams_but_not_paths_or_keys() {
+        let mut item: Item = serde_json::from_str(
+            r#"{
+            "ratingKey":"42","parentIndex":1,"index":1,
+            "Media":[
+                {"width":1920,"height":1080,"bitrate":4210,"container":"mkv","duration":4000000,
+                 "Part":[
+                    {"file":"/private/show/a.mkv","size":"536870912","key":"/private/resource",
+                     "duration":1301000,"Stream":[
+                        {"streamType":1,"codec":"hevc","bitDepth":10,"frameRate":23.976},
+                        {"streamType":2,"language":"Japanese","codec":"aac","channels":2},
+                        {"streamType":"2","language":"English","codec":"ac3","channels":6},
+                        {"streamType":3,"language":"English","codec":"srt","key":"/private/text"}
+                     ]},
+                    {"file":"C:\\private\\b.mkv","size":4294967296}
+                 ]},
+                {"videoResolution":"4k","videoCodec":"av1","audioCodec":"aac","audioChannels":2,
+                 "Part":[{"file":"c.mp4","container":"mp4"}]}
+            ]
+        }"#,
+        )
+        .unwrap();
+        item.files = media_files(&item.media);
+        let saved = serde_json::to_string(&item).unwrap();
+        assert!(!saved.contains("private"));
+        assert!(!saved.contains("Media"));
+        let row: Item = serde_json::from_str(&saved).unwrap();
+        let episodes = crate::api::matching::classify(&[row], &[]);
+        let files = &episodes[0].files;
+        assert_eq!(files.len(), 3);
+        assert_eq!(files[0].name.as_deref(), Some("a.mkv"));
+        assert_eq!(files[1].name.as_deref(), Some("b.mkv"));
+        assert_eq!(files[2].name.as_deref(), Some("c.mp4"));
+        let field = |part: usize, label: &str| {
+            files[part]
+                .details
+                .iter()
+                .find(|(k, _)| k == label)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(field(0, "Resolution"), Some("1920 × 1080"));
+        assert_eq!(field(0, "Video"), Some("HEVC"));
+        assert_eq!(field(0, "Frame rate"), Some("23.976 fps"));
+        assert_eq!(field(0, "Bit depth"), Some("10-bit"));
+        assert_eq!(
+            field(0, "Audio"),
+            Some("Japanese · AAC · 2 ch / English · AC3 · 6 ch")
+        );
+        assert_eq!(field(0, "Subtitles"), Some("English · SRT"));
+        assert_eq!(field(0, "Size"), Some("512 MiB"));
+        assert_eq!(field(0, "Duration"), Some("0:21:41"));
+        assert_eq!(field(1, "Size"), Some("4 GiB"));
+        assert_eq!(field(1, "Duration"), None);
+        assert_eq!(field(2, "Resolution"), Some("4K"));
+        assert_eq!(field(2, "Audio"), Some("AAC · 2 ch"));
+    }
+
+    #[test]
+    fn optional_media_does_not_break_legacy_or_partial_inventories() {
+        for data in [
+            r#"{"ratingKey":"1"}"#,
+            r#"{"ratingKey":"2","Media":null}"#,
+            r#"{"ratingKey":"3","Media":[{"Part":[{"size":-1,"Stream":{}}]}]}"#,
+            r#"{"ratingKey":"4","Media":[{"Part":[{"file":"https://example.com/x?token=private"}]}]}"#,
+        ] {
+            let row: Item = serde_json::from_str(data).unwrap();
+            assert!(row.files.is_empty());
+            assert!(media_files(&row.media).is_empty());
+        }
+        let partial: Value =
+            serde_json::from_str(r#"[{"videoCodec":"h264","videoFrameRate":"24p"}]"#).unwrap();
+        let files = media_files(&partial);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, None);
+        assert_eq!(files[0].details[0].1, "H264");
+    }
 
     #[test]
     fn root_includes_service_directories_without_library_types() {
