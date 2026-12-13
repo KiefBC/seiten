@@ -1,6 +1,7 @@
 services:
   seiten:
     build: .
+    init: true
     restart: unless-stopped
     ports:
       - "${SEITEN_BIND:-127.0.0.1}:${SEITEN_PORT:-3000}:3000"
