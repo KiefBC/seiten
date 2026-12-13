@@ -1,0 +1,14 @@
+# Only send build inputs. Keep local credentials, databases and artifacts out.
+*
+!Cargo.toml
+!Cargo.lock
+!app/Cargo.toml
+!app/src/
+!entity/Cargo.toml
+!entity/src/
+!frontend/Cargo.toml
+!frontend/src/
+!server/Cargo.toml
+!server/src/
+!public/
+!style/

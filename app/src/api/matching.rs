@@ -310,6 +310,55 @@ mod tests {
     }
 
     #[test]
+    fn later_season_numbering_depends_on_an_anchor_across_every_gap_pattern() {
+        use EpisodeType::*;
+        let guide: Vec<_> = (1..=8)
+            .map(|n| Episode {
+                number: Some(32 + n),
+                absolute: Some(32 + n),
+                title: format!("Story {n}"),
+                kind: if n % 2 == 0 { Canon } else { Filler },
+                season: None,
+                airdate: None,
+                minutes: None,
+                files: vec![],
+            })
+            .collect();
+
+        // Only E04 has a known title. Remove every possible subset of files,
+        // including the anchor, and check both Plex listing orders.
+        for mask in 1..256 {
+            let mut items: Vec<_> = (1..=8)
+                .filter(|n| mask & (1 << (n - 1)) != 0)
+                .map(|n| Item {
+                    parent_index: Some(2),
+                    index: Some(n),
+                    title: if n == 4 {
+                        "Story 4".into()
+                    } else {
+                        String::new()
+                    },
+                    ..Default::default()
+                })
+                .collect();
+            for _ in 0..2 {
+                let result = classify(&items, &guide);
+                assert_eq!(result.len(), items.len());
+                for (item, ep) in items.iter().zip(result) {
+                    let n = item.index.unwrap();
+                    let expected = if mask & (1 << 3) == 0 {
+                        (None, Unknown)
+                    } else {
+                        (Some(32 + n), if n % 2 == 0 { Canon } else { Filler })
+                    };
+                    assert_eq!((ep.absolute, ep.kind), expected, "mask={mask:08b}, E{n}");
+                }
+                items.reverse();
+            }
+        }
+    }
+
+    #[test]
     fn gaps_specials_duplicate_dates_and_missing_seasons() {
         let guide: Vec<_> = (1..=6)
             .map(|n| Episode {

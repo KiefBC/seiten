@@ -309,8 +309,7 @@ pub async fn suggestions(state: &AppState, tag: &str) -> Result<Vec<Pick>> {
     }
     // Cache only the provider's results. Always recheck ownership after sync.
     let mut cache = state.discovery.tags.lock().await;
-    cache.retain(|_, (until, _)| *until > Instant::now());
-    if let Some((_, items)) = cache.get(tag) {
+    if let Some((_, items)) = cache.get(tag).filter(|(until, _)| *until > Instant::now()) {
         return Ok(rank_tag(tag, items, &library));
     }
     let filter = if GENRES.contains(&tag) {
@@ -319,12 +318,15 @@ pub async fn suggestions(state: &AppState, tag: &str) -> Result<Vec<Pick>> {
         "tag"
     };
     let mut items = vec![];
+    let mut complete = true;
     for page in 1..=2 {
         let Some(data) = query(state, RECOMMENDATIONS, json!({(filter):tag,"page":page})).await
         else {
+            complete = false;
             break;
         };
         let Some(media) = data["Page"]["media"].as_array() else {
+            complete = false;
             break;
         };
         items.extend(media.iter().cloned());
@@ -334,17 +336,27 @@ pub async fn suggestions(state: &AppState, tag: &str) -> Result<Vec<Pick>> {
             break;
         }
     }
-    if items.is_empty() {
-        return Ok(vec![]);
-    }
+    // Cache genuinely empty pages. Keep prior picks on a provider failure.
+    let ttl = if complete {
+        Duration::from_secs(state.settings.tag_ttl_seconds)
+    } else {
+        if let Some((until, previous)) = cache.get_mut(tag) {
+            *until = Instant::now() + RETRY_DELAY;
+            return Ok(rank_tag(tag, previous, &library));
+        }
+        RETRY_DELAY
+    };
     let result = rank_tag(tag, &items, &library);
-    if cache.len() >= 24 {
-        cache.clear();
+    if cache.len() >= 24 && !cache.contains_key(tag) {
+        if let Some(oldest) = cache
+            .iter()
+            .min_by_key(|(_, (until, _))| until)
+            .map(|(key, _)| key.clone())
+        {
+            cache.remove(&oldest);
+        }
     }
-    cache.insert(
-        tag.to_owned(),
-        (Instant::now() + Duration::from_secs(3600), items),
-    );
+    cache.insert(tag.to_owned(), (Instant::now() + ttl, items));
     Ok(result)
 }
 

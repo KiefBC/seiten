@@ -183,7 +183,7 @@ li strong { font-weight: 650; font-size: .96rem; overflow-wrap: anywhere }
   .featured .cover { aspect-ratio: 1 }
   .hero { background-position: 58% center }
 }
-@media (max-width: 1160px) {
+@media (max-width: 1250px) {
   .bar { gap: 24px }
   nav { gap: 20px }
 }
@@ -606,4 +606,93 @@ footer a { color: var(--sea) }
   .calendar-controls button { padding-inline: 6px; min-width: 32px; font-size: .78rem }
   .calendar-key { column-gap: 8px; font-size: .67rem }
   .calendar-key span { gap: 4px }
+}
+
+/* Site navigation */
+.site-brand, .drawer-heading, .drawer .brand, .drawer a { display: flex; align-items: center; gap: 12px }
+.site-brand { margin-left: -9px }
+.menu-trigger {
+  display: grid; place-items: center; color: #cbdbf0;
+  width: 40px; height: 40px; border-radius: 10px;
+}
+.menu-trigger:hover, .drawer a:hover { color: white; background: #1a2c48 }
+body:has(#site-menu[open]) { overflow: hidden }
+#site-menu {
+  margin: 0; border: 0; padding: 0; color: var(--paper); background: #0c172c;
+  width: min(315px, 88vw); height: 100%; max-height: none;
+  box-shadow: 16px 0 64px #020a1c66;
+  transform: translateX(-100%);
+  transition: transform .22s ease, display .22s allow-discrete, overlay .22s allow-discrete;
+}
+#site-menu[open] { transform: translateX(0) }
+#site-menu::backdrop { background: #020817a6; backdrop-filter: blur(4px) }
+@starting-style { #site-menu[open] { transform: translateX(-100%) } }
+.drawer {
+  min-height: 100%; padding: 0 18px 28px; border-right: 1px solid #304462;
+  background: linear-gradient(#0c172c 0%, #0c172cbf 66%, #07132c40), url("/moonrise.webp") 66% bottom / auto 340px no-repeat;
+}
+.drawer-heading { height: 80px; justify-content: space-between; padding-left: 10px; margin-bottom: 18px }
+.drawer a { padding: 13px 16px; border-radius: 10px; font-weight: 700; color: #bdcce4; margin-top: 5px }
+.drawer a:last-child { margin-top: 26px; position: relative }
+.drawer a:last-child::before { content: ""; position: absolute; inset: -13px 0 auto; border-top: 1px solid var(--line) }
+.drawer a[aria-current] { color: var(--sea); background-color: #17334d }
+.setup a { color: var(--sea) }
+@media (max-width: 1050px) {
+  .bar { column-gap: 16px }
+  .site-brand { gap: 5px }
+}
+@media (min-width: 561px) and (max-width: 885px), (max-width: 374px) {
+  .status span { display: none }
+  .status svg { display: block; margin: 0 }
+}
+@media (min-width: 561px) and (max-width: 660px) {
+  .bar, nav { gap: 10px }
+  .bar .brand { font-size: 1.2rem; gap: 4px }
+  .brand img { width: 26px }
+}
+
+/* Settings */
+.settings {
+  margin-top: calc(-1 * var(--bar) - 1px);
+  padding: calc(var(--bar) + clamp(38px, 5vw, 72px)) 0 80px;
+  background: linear-gradient(#07112652 100px, var(--ink) 400px),
+    url("/moonrise.webp") 50% top / max(100%, 860px) auto no-repeat;
+}
+.settings .wrap { max-width: 850px }
+.settings h1 { font-size: clamp(2.35rem, 4vw, 3.5rem) }
+.settings p { font-size: .92rem; color: #b9cbe3; margin-top: 10px; overflow-wrap: anywhere }
+.settings h1 + p { color: #d5e4f6; font-size: 1rem }
+.settings section { margin-top: 34px }
+.settings h2 { font-size: 1.28rem }
+.settings-panel {
+  background: #101e35f5; border: 1px solid #2b405d; border-radius: 15px; margin-top: 15px;
+  box-shadow: 0 8px 24px #03091b22;
+}
+.settings-panel > * + * { border-top: 1px solid #2b405d }
+.settings-panel details { margin: 0; color: inherit; font-size: inherit }
+.settings-panel details[open] { background: transparent; border-inline: 0; border-bottom: 0; border-radius: 0; padding: 0 }
+.settings-panel details:first-child { border-top: 0 }
+.setting, .settings-panel summary {
+  display: flex; align-items: center; gap: 14px; width: 100%;
+  padding: 18px 22px; font-weight: 700; font-size: .97rem;
+}
+.settings-panel summary:focus-visible { outline-offset: -5px; border-radius: 12px }
+.settings-panel summary::-webkit-details-marker { display: none }
+.settings-panel svg:first-child { color: var(--sea) }
+.settings-panel summary svg:last-child { width: 16px; color: var(--soft) }
+.settings-panel details[open] summary svg:last-child { transform: rotate(180deg) }
+.setting strong, .settings-panel span {
+  display: flex; align-items: center; gap: 8px; margin-left: auto;
+  font-weight: 650; font-size: .86rem; color: var(--soft);
+}
+.setting strong { color: var(--sea); font-variant-numeric: tabular-nums }
+.settings-panel .connected { color: var(--canon) }
+.settings code { color: #dceaff; font-size: .9em; overflow-wrap: anywhere }
+.settings-panel details p, .settings-panel .example { margin: 0 22px 18px 56px }
+.settings-panel .example { display: block; padding: 12px; background: var(--ink); border-radius: 8px }
+@media (max-width: 560px) {
+  .settings { background: linear-gradient(#0711268f 100px, var(--ink) 315px), url("/moonrise.webp") 61% top / auto 380px no-repeat }
+  .setting, .settings-panel summary { padding: 16px 12px; gap: 9px; font-size: .88rem }
+  .settings-panel span, .setting strong { font-size: .77rem; gap: 5px }
+  .settings-panel details p, .settings-panel .example { margin-inline: 14px }
 }

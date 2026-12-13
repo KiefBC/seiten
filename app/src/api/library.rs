@@ -93,7 +93,7 @@ pub async fn library(state: &AppState) -> Result<Library> {
     summaries.sort_by_cached_key(|s| s.title.to_lowercase());
     Ok(Library {
         shows: summaries,
-        configured: Plex::configured(&state.http).is_ok(),
+        configured: state.settings.plex_configured,
         synced,
         job: state.job.lock().await.clone(),
     })
@@ -183,34 +183,47 @@ pub async fn import(state: &AppState, input: &str, show: Option<String>) -> Resu
 pub async fn start(state: AppState) -> Result<Job> {
     let permit = state.writer.clone().try_lock_owned().map_err(|_| BUSY)?;
     let plex = Plex::configured(&state.http)?;
+    let job = begin_sync(&state).await;
+    tokio::spawn(async move {
+        let _permit = permit;
+        run_sync(state, plex).await;
+    });
+    Ok(job)
+}
+
+pub(super) async fn begin_sync(state: &AppState) -> Job {
     let job = Job {
         running: true,
         error: false,
         message: "Connecting to Plex…".into(),
     };
     *state.job.lock().await = job.clone();
+    job
+}
+
+// Both manual and webhook callers hold the writer until the final job update.
+pub(super) async fn run_sync(state: AppState, plex: Plex) -> bool {
     let status = state.job.clone();
-    tokio::spawn(async move {
-        let _permit = permit;
-        let result = tokio::spawn(async move { sync(&state, plex).await }).await;
-        *status.lock().await = match result {
-            Ok(Ok(message)) => Job {
-                message,
-                ..Default::default()
-            },
-            Ok(Err(e)) => Job {
-                message: e.0.into(),
-                error: true,
-                running: false,
-            },
-            Err(_) => Job {
-                message: "Sync stopped unexpectedly. Try again.".into(),
-                error: true,
-                running: false,
-            },
-        };
-    });
-    Ok(job)
+    let result = tokio::spawn(async move { sync(&state, plex).await }).await;
+    let job = match result {
+        Ok(Ok(message)) => Job {
+            message,
+            ..Default::default()
+        },
+        Ok(Err(e)) => Job {
+            message: e.0.into(),
+            error: true,
+            running: false,
+        },
+        Err(_) => Job {
+            message: "Sync stopped unexpectedly. Try again.".into(),
+            error: true,
+            running: false,
+        },
+    };
+    let success = !job.error;
+    *status.lock().await = job;
+    success
 }
 
 async fn sync(state: &AppState, plex: Plex) -> Result<String> {

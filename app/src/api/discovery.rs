@@ -55,7 +55,7 @@ fragment Show on Media {
 type ProfileKey = (String, Option<i32>, Option<i32>);
 #[derive(Debug, Default)]
 pub struct Cache {
-    feed: Mutex<Option<(Instant, Value)>>,
+    feed: Mutex<HomeFeed>,
     calendar: calendar::ScheduleCache,
     mappings: Mutex<Option<(Instant, Arc<Vec<Ids>>)>>,
     tags: Mutex<HashMap<String, (Instant, Vec<Value>)>>,
@@ -300,24 +300,71 @@ async fn fetch_feed(state: &AppState, now: i64) -> Option<Value> {
     Some(data)
 }
 
-pub async fn home(state: &AppState) -> Result<Discovery> {
-    let library = inventory(state).await?;
-    let now = Utc::now().timestamp();
-    let mut feed = state.discovery.feed.lock().await;
-    if feed
-        .as_ref()
-        .is_none_or(|(until, _)| *until <= Instant::now())
-    {
-        let next = fetch_feed(state, now).await;
-        let valid = next.filter(|v| {
+const RETRY_DELAY: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Default)]
+struct HomeFeed {
+    data: Arc<Value>,
+    expires: Option<Instant>,
+    webhook_after: Option<Instant>,
+}
+
+impl HomeFeed {
+    // The caller holds the shared feed lock across the fetch. A second browser
+    // or a burst of notifications can reuse the result, even on failure.
+    async fn update(
+        &mut self,
+        ttl: Duration,
+        webhook: bool,
+        fetch: impl std::future::Future<Output = Option<Value>>,
+    ) {
+        let deadline = if webhook {
+            self.webhook_after
+        } else {
+            self.expires
+        };
+        if deadline.is_some_and(|until| until > Instant::now()) {
+            return;
+        }
+        let next = fetch.await;
+        let now = Instant::now();
+        let complete = next.as_ref().is_some_and(|v| {
             v["upcoming"]["airingSchedules"].is_array()
-                || v["community"]["recommendations"].is_array()
+                && v["community"]["recommendations"].is_array()
+                && v["popular"]["media"].is_array()
         });
-        let ttl = if valid.is_some() { 600 } else { 60 };
-        let data = valid.unwrap_or_else(|| feed.take().map(|(_, v)| v).unwrap_or_default());
-        *feed = Some((Instant::now() + Duration::from_secs(ttl), data));
+        // A partial GraphQL response is usable on a cold start, but should
+        // never displace a complete feed.
+        if complete || self.data.is_null() {
+            self.data = Arc::new(next.unwrap_or_default());
+        }
+        self.expires = Some(now + if complete { ttl } else { RETRY_DELAY });
+        if webhook || !complete {
+            self.webhook_after = Some(now + RETRY_DELAY);
+        }
     }
-    Ok(rank(&feed.as_ref().unwrap().1, &library, now))
+}
+
+async fn feed(state: &AppState, webhook: bool) -> Arc<Value> {
+    let mut feed = state.discovery.feed.lock().await;
+    feed.update(
+        Duration::from_secs(state.settings.home_ttl_seconds),
+        webhook,
+        fetch_feed(state, Utc::now().timestamp()),
+    )
+    .await;
+    feed.data.clone()
+}
+
+pub(super) async fn refresh_home(state: &AppState) {
+    feed(state, true).await;
+}
+
+pub async fn home(state: &AppState) -> Result<Discovery> {
+    let data = feed(state, false).await;
+    // A Plex sync may have finished while waiting for AniList.
+    let library = inventory(state).await?;
+    Ok(rank(&data, &library, Utc::now().timestamp()))
 }
 
 #[derive(Default, Copy, Clone, Debug, Deserialize)]
@@ -570,6 +617,45 @@ mod tests {
     fn anime(id: u32, name: &str) -> Value {
         json!({"id":id,"format":"TV","type":"ANIME","title":{"english":name},
                "isAdult":false,"startDate":{"year":2011},"averageScore":88})
+    }
+
+    #[tokio::test]
+    async fn home_cache_reuses_raw_results_and_throttles_early_refreshes() {
+        let mut feed = HomeFeed::default();
+        let ttl = Duration::from_secs(1800);
+        let data = |id| {
+            json!({
+                "upcoming":{"airingSchedules":[]}, "community":{"recommendations":[]},
+                "popular":{"media":[anime(id, "Example")]}
+            })
+        };
+        feed.update(ttl, false, async { Some(data(1)) }).await;
+        feed.update(ttl, false, async { panic!("cache hit") }).await;
+        assert_eq!(rank(&feed.data, &vec![], 0).recommendations[0].id, 1);
+        let library = vec![owned("42", "Example", 2011)];
+        assert!(rank(&feed.data, &library, 0).recommendations.is_empty());
+
+        feed.update(ttl, true, async { Some(data(2)) }).await;
+        feed.update(ttl, true, async { panic!("duplicate webhook") })
+            .await;
+        assert_eq!(*feed.data, data(2));
+        feed.expires = Some(Instant::now());
+        feed.update(ttl, false, async { None }).await;
+        feed.update(ttl, false, async { panic!("retry too soon") })
+            .await;
+        assert_eq!(*feed.data, data(2));
+        feed.expires = Some(Instant::now());
+        feed.update(ttl, false, async { Some(data(3)) }).await;
+        assert_eq!(*feed.data, data(3));
+        let partial = json!({"upcoming":{"airingSchedules":[]}});
+        feed.expires = Some(Instant::now());
+        feed.update(ttl, false, async { Some(partial.clone()) })
+            .await;
+        assert_eq!(*feed.data, data(3));
+        let mut cold = HomeFeed::default();
+        cold.update(ttl, false, async { Some(partial.clone()) })
+            .await;
+        assert_eq!(*cold.data, partial);
     }
 
     #[test]

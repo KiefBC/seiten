@@ -16,6 +16,7 @@ chrono.workspace = true
 serde.workspace = true
 
 # SSR-only dependencies
+subtle = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
@@ -40,6 +41,7 @@ ssr = [
     "dep:entity",
     "dep:serde_json",
     "dep:tokio",
+    "dep:subtle",
     "dep:quick-xml",
     "dep:uuid",
     "dep:url",
