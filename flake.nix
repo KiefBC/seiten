@@ -42,6 +42,7 @@
             # so cargo-leptos's wasm build needs lld/wasm-ld on PATH.
 
             # Leptos / build tooling
+            just
             cargo-leptos
             cargo-watch
             wasmBindgenCli # generates JS<->WASM glue from the frontend .wasm;
