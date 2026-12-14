@@ -37,11 +37,16 @@ pub struct AppState {
     pub db: DatabaseConnection,
     pub http: Client,
     refresh: Arc<Mutex<()>>,
+    // Serialize library decisions through network waits. The database writer
+    // is nested only around mutations, so scanner receipts can still commit.
+    library_gate: Arc<Mutex<()>>,
     writer: Arc<Mutex<()>>,
+    auditing: Arc<Mutex<()>>,
     anidb_requests: Arc<Mutex<tokio::time::Instant>>,
     job: Arc<Mutex<Job>>,
     discovery: Arc<api::discovery::Cache>,
     settings: Settings,
+    scanner: api::scanner::Scanner,
 }
 
 #[cfg(feature = "ssr")]
@@ -58,15 +63,19 @@ impl AppState {
             .build()
             .expect("Failed to build HTTP client");
 
+        let scanner = api::scanner::Scanner::from_env();
         Self {
             leptos_options,
             db,
-            settings: Settings::from_env(&http),
+            settings: Settings::from_env(&http, &scanner),
+            scanner,
             http,
             refresh,
             job: Default::default(),
             discovery: Default::default(),
+            library_gate: Default::default(),
             writer: Default::default(),
+            auditing: Default::default(),
             anidb_requests: Arc::new(Mutex::new(tokio::time::Instant::now())),
         }
     }
@@ -178,6 +187,15 @@ async fn link_anidb(id: String, slug: String, aid: i32) -> Result<String, Server
 }
 
 #[server]
+async fn set_episode_label(
+    id: String,
+    token: String,
+    choice: String,
+) -> Result<String, ServerFnError> {
+    Ok(api::library::set_label(&expect_context::<AppState>(), &id, &token, &choice).await?)
+}
+
+#[server]
 async fn review_episodes(
     id: String,
     tokens: Vec<String>,
@@ -209,4 +227,86 @@ impl FromRef<AppState> for LeptosOptions {
     fn from_ref(state: &AppState) -> Self {
         state.leptos_options.clone()
     }
+}
+
+#[server]
+async fn media_inventory() -> Result<Vec<RootStatus>, ServerFnError> {
+    api::scanner::status(&expect_context::<AppState>())
+        .await
+        .map_err(ServerFnError::new)
+}
+
+#[server]
+async fn stream_page(id: String, page: u32) -> Result<Vec<MediaDetails>, ServerFnError> {
+    api::scanner::details(&expect_context::<AppState>(), &id, page)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+#[server]
+async fn retry_probes(id: String) -> Result<Vec<RootStatus>, ServerFnError> {
+    let state = expect_context::<AppState>();
+    api::scanner::retry(&state, &id)
+        .await
+        .map_err(ServerFnError::new)?;
+    api::scanner::status(&state)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+#[server]
+async fn verify_media(id: String, action: HashAction) -> Result<Vec<RootStatus>, ServerFnError> {
+    let state = expect_context::<AppState>();
+    api::scanner::verify(&state, &id, action)
+        .await
+        .map_err(ServerFnError::new)?;
+    api::scanner::status(&state)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+#[server]
+async fn scan_media(id: String, cancel: bool) -> Result<Vec<RootStatus>, ServerFnError> {
+    let state = expect_context::<AppState>();
+    api::scanner::request(&state, &id, cancel)
+        .await
+        .map_err(ServerFnError::new)?;
+    api::scanner::status(&state)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+#[server]
+async fn get_media_audit(
+    page: u32,
+    filter: AuditFilter,
+    refresh: bool,
+) -> Result<MediaAudit, ServerFnError> {
+    let state = expect_context::<AppState>();
+    if refresh {
+        api::scanner::audit::refresh(&state)
+            .await
+            .map_err(|_| ServerFnError::new("Could not refresh the evidence snapshot."))?;
+    }
+    api::scanner::audit::report(&state, page, filter)
+        .await
+        .map_err(|_| ServerFnError::new("Could not read media evidence."))
+}
+
+#[server(input=leptos::server_fn::codec::Json)]
+async fn review_media(input: Review) -> Result<(), ServerFnError> {
+    api::scanner::audit::review(&expect_context::<AppState>(), input)
+        .await
+        .map_err(|_| ServerFnError::new("Check the current evidence and try again."))
+}
+
+#[server(input=leptos::server_fn::codec::Json)]
+async fn unlisted_media(
+    page: u32,
+    filter: UnlistedFilter,
+    review: Option<UnlistedReview>,
+) -> Result<UnlistedPage, ServerFnError> {
+    api::scanner::audit::unlisted::page(&expect_context::<AppState>(), page, filter, review)
+        .await
+        .map_err(|_| ServerFnError::new("Reload the unlisted media comparison and try again."))
 }

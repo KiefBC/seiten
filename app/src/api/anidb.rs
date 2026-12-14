@@ -154,6 +154,7 @@ pub(super) async fn enrich(state: &AppState, show: &series::Model) -> Result<(),
     if data.id != aid {
         return Err(ServerFnError::ServerError("Unexpected AniDB ID".into()));
     }
+    let _writer = state.writer.lock().await;
     let tx = state.db.begin().await?;
     let mut series: series::ActiveModel = show.clone().into();
     series.anime_type = Set(data.anime_type);

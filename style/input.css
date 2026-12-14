@@ -718,3 +718,57 @@ body:has(#site-menu[open]) { overflow: hidden }
 .episode-review small { color: var(--sea) }
 .episode-review b { color: var(--paper) }
 .episode-reviews button { max-width: 100%; white-space: normal }
+
+.local-root { display:flex; flex-wrap:wrap; gap:16px; align-items:center; justify-content:space-between; padding:18px 22px }
+.local-root > div { min-width:0; flex:1 1 17rem; overflow-wrap:anywhere }
+.local-root strong { color:var(--sea) }
+.settings .local-root p { margin-top:5px; font-size:.86rem }
+.local-root .secondary { min-height:44px; white-space:nowrap }
+.stream-list { margin-top:16px; border:1px solid var(--line); border-radius:16px; overflow-wrap:anywhere }
+.stream-list .local-root + .local-root { border-top:1px solid var(--line) }
+.local-root.verification { padding-top:4px }
+.local-root.verification .secondary { white-space:normal; max-width:100% }
+.file-audit { margin:16px 0 }
+.file-audit select, .file-audit input { background:var(--ink); color:var(--paper); padding:8px; border:1px solid var(--line); border-radius:8px; max-width:100% }
+.file-audit input { display:block; width:100% }
+.file-audit summary { cursor:pointer; color:var(--sea); padding:10px 0 }
+.file-audit .secondary { margin:6px 6px 0 0; white-space:normal; max-width:100% }
+
+.unlisted { background: #0c182c; border-block: 1px solid var(--line) }
+.unlisted-list { border-top: 1px solid var(--line) }
+.unlisted label { flex-wrap: wrap; gap: 6px; font-size: .84rem; color: var(--soft) }
+.unlisted select { min-height: 44px; color: var(--paper) }
+.unlisted .unlisted-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; align-items: center }
+.unlisted .secondary { margin: 0 }
+.unlisted-video small { display: block; margin-top: 6px; color: var(--soft); font-variant-numeric: tabular-nums }
+.unlisted .unlisted-saved { display: inline-block; color: var(--canon); margin-inline-start: 12px; font-size: .83rem }
+.settings .unlisted-message { margin: 0; padding: 12px 22px 18px }
+.settings .unlisted .held { color: #ffd99d }
+@media (max-width: 680px) {
+  .unlisted .local-root { padding: 16px; gap: 12px }
+  .unlisted .unlisted-controls { justify-content: flex-start }
+  .unlisted .unlisted-saved { display: block; margin: 4px 0 0 }
+}
+
+/* Episode classification review */
+.review-alert, .label-editor, .label-index {
+  background:var(--surface); border:1px solid var(--line); border-radius:14px;
+  padding:16px 20px; overflow-wrap:anywhere;
+}
+.review-alert { display:flex; flex-wrap:wrap; gap:16px; align-items:center; justify-content:space-between; margin-top:22px }
+.review-alert > div:first-child { flex:1 1 22rem }
+.review-alert, .label-editor.attention { background:#1c2331; border-color:#735b39 }
+.review-alert strong, .label-editor.attention strong, .review-heading { color:#ffd393 }
+.review-alert p, .label-editor p { font-size:.9rem; color:#c6d3e7; margin:4px 0 }
+.review-links, .label-actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px 16px }
+.review-links a, .media-files a { color:var(--sea); font-weight:700 }
+.label-editor { margin:8px 0 16px; max-width:720px; font-size:.92rem }
+.label-actions { margin-block:14px 8px }
+.label-actions select { min-width:0; max-width:100%; font:inherit; padding:10px; border:1px solid #415778; border-radius:9px; color:var(--paper); background:var(--ink) }
+.label-editor small { color:#bacce5 }
+.label-index { margin-bottom:16px; font-size:.92rem }
+.label-index summary { cursor:pointer; font-weight:700; color:var(--sea) }
+.label-index > div { display:grid; gap:0 24px; margin-top:12px; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)) }
+.label-index a { display:flex; gap:12px; align-items:center; justify-content:space-between; border-top:1px solid var(--line); padding:10px 0 }
+.label-index b { color:var(--soft) }
+.label-index a:hover { color:var(--sea) }

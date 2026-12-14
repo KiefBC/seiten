@@ -36,8 +36,10 @@
             # Native build/runtime deps
             pkg-config
             openssl
+            ffmpeg # local media metadata and synthetic test fixtures
+            mediainfo # independent fixture checks
             sqlite # also provides the sqlite3 CLI for db.sqlite
-          ];
+          ] ++ lib.optionals stdenv.hostPlatform.isLinux [ util-linux ];
 
           shellHook = ''
           # Force openssl-sys to link the Nix-provided OpenSSL via pkg-config
