@@ -1820,7 +1820,7 @@ async fn scanner_upgrade_keeps_v6_bindings_in_place_and_rolls_back_conflicts() {
     );
     db.execute_unprepared("DROP TABLE media_job").await.unwrap();
     initialize(&db).await.unwrap();
-    assert_eq!(value(&db, "SELECT group_concat(version, ',') FROM (SELECT version FROM identity_migration ORDER BY version)").await, "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17");
+    assert_eq!(value(&db, "SELECT group_concat(version, ',') FROM (SELECT version FROM identity_migration ORDER BY version)").await, "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18");
     assert_eq!(
         value(
             &db,
@@ -2394,7 +2394,10 @@ async fn reviewed_filename_binding_requires_corroboration_and_survives_only_unch
 async fn offline_archive_is_empty_on_fresh_install_and_versions_the_upgrade() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     initialize(&db).await.unwrap();
-    assert_eq!(migration::check_version(&db).await.unwrap(), 17);
+    assert_eq!(
+        migration::check_version(&db).await.unwrap(),
+        entity::identity::LATEST
+    );
     assert_eq!(
         value(&db, "SELECT CAST(count(*) AS TEXT) FROM legacy_episode").await,
         "0"

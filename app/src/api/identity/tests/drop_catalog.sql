@@ -1,3 +1,5 @@
+DROP TABLE IF EXISTS classification_order_link;
+DROP TABLE IF EXISTS standard_edition;
 DROP TABLE IF EXISTS classification_decision;
 DROP TABLE IF EXISTS provider_review_event;
 DROP TABLE IF EXISTS label_action;

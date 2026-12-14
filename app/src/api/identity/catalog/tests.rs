@@ -15,10 +15,12 @@ fn export_guard_tracks_explicit_editions_without_churning_legacy_digests() {
     let previous = fingerprint(&json!(["Example",2002,{"42":["Pilot",1,1,null]},[]]));
     assert_eq!(Capture::new("2", &show, &episodes).digest, previous);
     show.edition_title = Some("Extended".into());
+    assert!(!Capture::new("2", &show, &episodes).standard);
     let changed = Capture::new("2", &show, &episodes).digest;
     assert_ne!(changed, previous);
     show.edition_title = None;
     episodes[0].edition_title = Some("Extended".into());
+    assert!(!Capture::new("2", &show, &episodes).standard);
     let episode_change = Capture::new("2", &show, &episodes).digest;
     assert_ne!(episode_change, previous);
     assert_ne!(episode_change, changed);
@@ -337,7 +339,10 @@ async fn v14_upgrade_rolls_back_all_new_tables_and_is_retryable() {
         .await
         .unwrap();
     super::super::initialize(&db).await.unwrap();
-    assert_eq!(entity::identity::check_version(&db).await.unwrap(), 17);
+    assert_eq!(
+        entity::identity::check_version(&db).await.unwrap(),
+        entity::identity::LATEST
+    );
 }
 
 #[tokio::test]

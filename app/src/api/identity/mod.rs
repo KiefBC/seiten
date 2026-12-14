@@ -121,7 +121,12 @@ pub async fn initialize(db: &DatabaseConnection) -> Result<Option<PathBuf>, DbEr
         tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(16)")
             .await?;
     }
-    tx.execute_unprepared(migration::REVIEWS).await?;
+    if version < 17 {
+        tx.execute_unprepared(migration::REVIEWS).await?;
+        tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(17)")
+            .await?;
+    }
+    tx.execute_unprepared(migration::ALTERNATE_ORDER).await?;
     // Project the v13 archive using the original label fingerprints, then
     // authorize only verified active corrections to follow their story.
     if version == 13 {
