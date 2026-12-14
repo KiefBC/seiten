@@ -49,7 +49,20 @@ impl EpisodeType {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AlternateOrder {
+    pub year: i32,
+    pub tvdb: String,
+    pub tmdb: String,
+    pub local: (i32, i32),
+    pub maze: (i32, i32),
+    pub previous: i32,
+    pub next: i32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ClassificationPreview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternate: Option<AlternateOrder>,
     pub slug: Option<String>,
     pub checked: Option<String>,
     pub number: Option<i32>,
@@ -94,6 +107,10 @@ pub struct LabelConflict {
 }
 
 impl LabelReview {
+    pub fn alternate_pending(&self) -> bool {
+        self.can_accept() && self.preview.as_ref().is_some_and(|p| p.alternate.is_some())
+    }
+
     pub fn can_accept(&self) -> bool {
         !self.stale
             && !self.dismissed
@@ -179,6 +196,8 @@ pub struct Summary {
     pub preview_additions: usize,
     #[serde(default)]
     pub preview_discrepancies: usize,
+    #[serde(default)]
+    pub alternate_orders: usize,
     #[serde(default)]
     pub pending_labels: usize,
     #[serde(default)]

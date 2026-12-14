@@ -79,6 +79,7 @@ pub async fn library(state: &AppState) -> Result<Library> {
             identity_reviews: 0,
             dismissed_labels: 0,
             accepted_labels: 0,
+            alternate_orders: 0,
             preview_additions: 0,
             preview_discrepancies: 0,
             pending_labels: 0,
@@ -139,6 +140,11 @@ pub async fn library(state: &AppState) -> Result<Library> {
                 .iter()
                 .filter_map(|e| e.label_review.as_ref())
                 .filter(|r| r.accepted.is_some())
+                .count(),
+            alternate_orders: classified
+                .iter()
+                .filter_map(|e| e.label_review.as_ref())
+                .filter(|r| r.alternate_pending())
                 .count(),
             preview_additions: classified
                 .iter()

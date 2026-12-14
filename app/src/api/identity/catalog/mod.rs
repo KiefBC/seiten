@@ -58,6 +58,7 @@ pub(in crate::api) struct Capture {
     section: String,
     key: String,
     pub(in crate::api) digest: String,
+    standard: bool,
     claims: Vec<(Option<String>, String, String)>,
 }
 impl Capture {
@@ -100,12 +101,13 @@ impl Capture {
         let digest = if edition.is_none() && editions.is_empty() {
             fingerprint(&identity)
         } else {
-            fingerprint(&(identity, edition, editions))
+            fingerprint(&(identity, edition, &editions))
         };
         Self {
             section: section.into(),
             key: show.rating_key.clone(),
             digest,
+            standard: edition.is_none() && editions.is_empty(),
             claims,
         }
     }
@@ -123,6 +125,9 @@ impl Capture {
         let entry: String = row.try_get_by_index(0)?;
         let previous: Option<String> = row.try_get_by_index(1)?;
         if row.try_get_by_index::<Option<String>>(2)?.as_ref() == Some(&self.digest) {
+            if let Some(snapshot) = previous {
+                self.record_edition(tx, &snapshot).await?;
+            }
             return Ok(());
         }
         let snapshot = Uuid::new_v4().to_string();
@@ -156,7 +161,19 @@ impl Capture {
             [entry.as_str().into(), snapshot.as_str().into()],
         ))
         .await?;
+        self.record_edition(tx, &snapshot).await?;
         review::revalidate(tx, &entry, &snapshot).await
+    }
+
+    async fn record_edition(&self, tx: &DatabaseTransaction, snapshot: &str) -> Result<(), DbErr> {
+        if self.standard {
+            tx.execute_raw(sql(
+                "INSERT INTO standard_edition VALUES(?) ON CONFLICT DO NOTHING",
+                [snapshot.into()],
+            ))
+            .await?;
+        }
+        Ok(())
     }
 }
 

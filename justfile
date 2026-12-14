@@ -46,3 +46,23 @@ e2e: build
 
 # Install browser dependencies and run every check from a clean checkout
 ci: setup check e2e
+
+# Replay private benchmark inputs twice in an empty, in-memory database
+benchmark-classification:
+    LEPTOS_OUTPUT_NAME=seiten SEITEN_AUTO_CLASSIFY=1 cargo test --workspace --locked classification_benchmark -- --ignored --nocapture
+
+# Compare fresh preview and an isolated v13 upgrade with promotion disabled
+benchmark-preview:
+    LEPTOS_OUTPUT_NAME=seiten SEITEN_AUTO_CLASSIFY=0 cargo test --workspace --locked filler::benchmark::frozen_ -- --ignored --nocapture
+
+# Exercise individual approval and withdrawal on fresh disposable data
+benchmark-review:
+    LEPTOS_OUTPUT_NAME=seiten SEITEN_AUTO_CLASSIFY=1 cargo test --workspace --locked paired_review_rehearsal -- --ignored --nocapture
+
+# Rehearse the frozen v13 upgrade separately with automatic classification off
+benchmark-upgrade:
+    LEPTOS_OUTPUT_NAME=seiten SEITEN_AUTO_CLASSIFY=0 cargo test --workspace --locked frozen_upgrade_preserves -- --ignored --nocapture
+
+# Test the frozen inference audit without a runtime provider
+benchmark-inference:
+    LEPTOS_OUTPUT_NAME=seiten cargo test --workspace --locked bounded_inference_replay -- --ignored --nocapture

@@ -32,7 +32,7 @@ fn explicit_only_never_guesses_from_silence_or_viewing_advice() {
     assert_eq!(impact(Canon, Mixed), "Same collection eligibility");
     assert_eq!(impact(Filler, Canon), "Conflicting classification");
 }
-fn show() -> Value {
+pub(super) fn show() -> Value {
     json!({"show":"sample","episodeCount":2,"ids":{"tvdb":10,"tmdb":20,"tvmaze":30},
     "lastChecked":"2025-10-02","status":"finished","counts":{"canon":1,"mixed":1,"unknown":0,"anime-canon":0,"filler":0}})
 }
@@ -70,7 +70,10 @@ fn partial_or_inconsistent_pages_never_form_a_complete_edition() {
 async fn classification_upgrade_rolls_back_without_altering_v15() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     crate::api::identity::initialize(&db).await.unwrap();
-    assert_eq!(entity::identity::check_version(&db).await.unwrap(), 17);
+    assert_eq!(
+        entity::identity::check_version(&db).await.unwrap(),
+        entity::identity::LATEST
+    );
     db.execute_unprepared(include_str!("../../tests/drop_evidence.sql"))
         .await
         .unwrap();
@@ -237,6 +240,14 @@ fn distinguish_held_order_and_membership_changes_from_granularity() {
         maze: Some("900".into()),
         raw: Some("canon".into()),
         aired: Some(true),
+        year: None,
+        tvdb: None,
+        tmdb: None,
+        maze_season: None,
+        maze_number: None,
+        previous_number: None,
+        next_number: None,
+        fresh: true,
     };
     let mut ep: Episode = serde_json::from_value(
         json!({"title":"Test","kind":"Mixed","season":1,"number":5,"absolute":5}),
@@ -403,8 +414,8 @@ async fn approvals_are_atomic_scoped_reversible_and_preserve_user_labels() {
 async fn review_upgrade_rolls_back_and_retries_without_losing_v16() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     crate::api::identity::initialize(&db).await.unwrap();
-    db.execute_unprepared("DROP TABLE classification_decision; DROP TABLE provider_review_event;
-        DELETE FROM identity_migration WHERE version=17; CREATE TABLE classification_decision(bad TEXT)").await.unwrap();
+    db.execute_unprepared("DROP TABLE classification_order_link; DROP TABLE standard_edition; DROP TABLE classification_decision; DROP TABLE provider_review_event;
+        DELETE FROM identity_migration WHERE version>=17; CREATE TABLE classification_decision(bad TEXT)").await.unwrap();
     assert!(crate::api::identity::initialize(&db).await.is_err());
     assert_eq!(entity::identity::check_version(&db).await.unwrap(), 16);
     assert!(db
@@ -419,5 +430,8 @@ async fn review_upgrade_rolls_back_and_retries_without_losing_v16() {
         .await
         .unwrap();
     crate::api::identity::initialize(&db).await.unwrap();
-    assert_eq!(entity::identity::check_version(&db).await.unwrap(), 17);
+    assert_eq!(
+        entity::identity::check_version(&db).await.unwrap(),
+        entity::identity::LATEST
+    );
 }

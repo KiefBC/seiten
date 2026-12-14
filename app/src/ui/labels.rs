@@ -27,7 +27,7 @@ pub(super) fn ReviewAlert<'a>(shows: &'a [Summary]) -> impl IntoView {
 #[component]
 pub(super) fn LabelIndex(shows: StoredValue<Vec<Summary>>) -> impl IntoView {
     shows.with_value(|all| {
-        [("identities","Identity reviews"),("accepted","Accepted evidence"),("dismissed","Dismissed reviews"),("proposals","Explicit additions"),("differences","Provider differences"), ("unknown", "Unknown episodes"), ("manual", "Your labels")]
+        [("identities","Identity reviews"),("accepted","Accepted evidence"),("dismissed","Dismissed reviews"),("proposals","Explicit additions"),("alternate","Alternate orders"),("differences","Provider differences"), ("unknown", "Unknown episodes"), ("manual", "Your labels")]
             .into_iter()
             .filter_map(|(mode, label)| {
                 let mut count = 0;
@@ -39,6 +39,7 @@ pub(super) fn LabelIndex(shows: StoredValue<Vec<Summary>>) -> impl IntoView {
                             "accepted"=>s.accepted_labels,
                             "dismissed"=>s.dismissed_labels,
                             "proposals"=>s.preview_additions,
+                            "alternate"=>s.alternate_orders,
                             "differences"=>s.preview_discrepancies,
                             "unknown"=>s.unknown_labels,
                             _=>s.manual_labels,
@@ -61,6 +62,7 @@ pub(super) fn LabelIndex(shows: StoredValue<Vec<Summary>>) -> impl IntoView {
                                 let unknown:usize=all.iter().filter(|s|s.plex).map(|s|s.unknown_labels).sum();
                                 view!{<p>{format!("Preview only · Eligible {eligible} → {} · Unknown {unknown} → {}. No inferred Canon additions. Review each episode before saving a label.",eligible+count,unknown.saturating_sub(count))}</p>}
                             })}
+                            {(mode=="alternate").then(||view!{<p>"The same story may have different episode numbers. Check each proposed label individually. Previewing leaves collections unchanged."</p>})}
                             {(mode=="differences").then(||view!{<p>"These labels or episode numbers differ from the saved guide. Current labels and collection membership stay unchanged."</p>})}
                             <div>{rows}</div>
                         </details>
@@ -107,7 +109,7 @@ pub(super) fn LabelEditor(review: LabelReview, id: StoredValue<String>) -> impl 
             <strong>{heading}</strong>
             {approved.then(||view!{<p>{format!("{} · {automatic} · FillerLists",if automatic_approval{"Automatically accepted"}else{"Your approval"})}</p>})}
             {review.accepted_evidence.map(|saved|view!{<small>{format!("Saved revision · {saved}")}</small>})}
-            {review.preview.map(|proof|view!{<EditorialEvidence proof=proof />})}
+            {review.preview.map(|proof|view!{<EditorialEvidence proof=proof current=manual.unwrap_or(review.automatic) />})}
             {review.conflict.map(|c|view!{
                 <p>{c.explanation}</p>
                 <div class="review-links">
@@ -167,18 +169,33 @@ pub(super) fn LabelEditor(review: LabelReview, id: StoredValue<String>) -> impl 
 }
 
 #[component]
-fn EditorialEvidence(proof: ClassificationPreview) -> impl IntoView {
+fn EditorialEvidence(proof: ClassificationPreview, current: EpisodeType) -> impl IntoView {
     let provider = proof.slug.zip(proof.number);
     let order = match (proof.strict, proof.aired) {
         (true, true) => "Absolute and aired order agree",
         (true, false) => "Confirmed absolute number",
         (false, true) => "TVmaze aired position",
+        (false, false) if proof.alternate.is_some() => "Alternate order",
         (false, false) => "Unverified order",
     };
     view! {
         <div class="editorial-evidence">
             <p>{format!("FillerLists · {}",proof.reason)}</p>
             {proof.cached.then(||view!{<small>"Last successful check · refresh incomplete. No additions proposed."</small>})}
+            {proof.alternate.zip(proof.proposed).map(|(alt,proposal)|{
+                let impact=match (current.collection_eligible(Some(alt.local.0)),proposal.collection_eligible(Some(alt.local.0))) {
+                    (false,true)=>"Would add to future collections",
+                    (true,false)=>"Would exclude from future collections",
+                    (true,true)=>"Would stay eligible",
+                    (false,false)=>"Would stay excluded",
+                };
+                view!{
+                    <p>{format!("{} edition · TVDB {} · TMDB {}",alt.year,alt.tvdb,alt.tmdb)}</p>
+                    <p>{format!("Plex S{:02} E{:02} · TVmaze S{:02} E{:02}",alt.local.0,alt.local.1,alt.maze.0,alt.maze.1)}</p>
+                    <small>{format!("Each title and air date pair matches once, including the neighbouring broadcasts #{} and #{}. FillerLists uses TVmaze. These matches cannot confirm the label or rule out a different cut.",alt.previous,alt.next)}</small>
+                    <p>{format!("{} → {} · {impact}",current.label(),proposal.label())}</p>
+                }
+            })}
             {provider.map(|(slug,n)|{
                 let record=format!("https://fillerlists.com/api/v1/shows/{slug}/episodes/{n}");
                 let source=format!("https://fillerlists.com/{slug}");

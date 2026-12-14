@@ -5,6 +5,7 @@ use serde::Serialize;
 #[derive(Default)]
 pub(super) struct Series {
     pub snapshot: String,
+    pub standard: bool,
     pub title: String,
     pub year: Option<i32>,
     pub ids: Ids,
@@ -14,6 +15,7 @@ pub(super) struct Series {
 }
 #[derive(Default)]
 pub(super) struct Episode {
+    pub confirmed_regular: bool,
     pub decision: String,
     pub selected: BTreeMap<String, String>,
     pub story: Option<String>,
@@ -60,7 +62,8 @@ impl Series {
     }
     pub async fn read(db: &impl ConnectionTrait, snapshot: &str) -> Result<Option<Self>, DbErr> {
         let Some(row)=db.query_one_raw(sql(
-            "SELECT p.year,p.title=e.title AND p.year IS e.edition_year,p.title
+            "SELECT p.year,p.title=e.title AND p.year IS e.edition_year,p.title,
+             EXISTS(SELECT 1 FROM standard_edition WHERE snapshot_id=h.snapshot_id)
              FROM provider_head h JOIN source_entry e ON e.id=h.entry_id
              JOIN plex_shows p ON p.machine=e.instance AND p.section=e.library AND p.rating_key=e.external_key
              WHERE h.snapshot_id=?",
@@ -70,13 +73,17 @@ impl Series {
             snapshot: snapshot.into(),
             year: row.try_get_by_index(0)?,
             title: row.try_get_by_index(2)?,
+            standard: row.try_get_by_index(3)?,
             ..Default::default()
         };
         let edition: bool = row.try_get_by_index(1)?;
         let local_rows=db.query_all_raw(sql(
             "SELECT s.id,s.title,s.airdate,i.decision_id,d.state,p.story_episode_id,
              EXISTS(SELECT 1 FROM decision_part x WHERE x.decision_id=d.id AND x.sequence>1),
-             CAST(pos.season_key AS INTEGER),pos.number,r.filename,i.last_confirmed_id IS NOT NULL
+             CAST(pos.season_key AS INTEGER),pos.number,r.filename,i.last_confirmed_id IS NOT NULL,
+             pos.kind='regular' AND (d.reason NOT IN ('plex_episode_guid','reviewed_file_title')
+               OR EXISTS(SELECT 1 FROM episode_binding b WHERE b.source_episode_id=s.id
+                 AND b.active=1 AND b.story_episode_id=p.story_episode_id AND b.season=CAST(pos.season_key AS INTEGER) AND b.number=pos.number))
              FROM provider_head h JOIN source_episode s ON s.entry_id=h.entry_id AND s.available=1
              JOIN current_identity i ON i.source_episode_id=s.id JOIN identity_decision d ON d.id=i.decision_id
              LEFT JOIN decision_part p ON p.decision_id=d.id AND p.sequence=1
@@ -94,6 +101,8 @@ impl Series {
                 date: row.try_get_by_index(2)?,
                 decision: row.try_get_by_index(3)?,
                 story: row.try_get_by_index(5)?,
+                confirmed_regular: state == "confirmed"
+                    && row.try_get_by_index::<Option<bool>>(11)? == Some(true),
                 blocked: !edition
                     || (state == "candidate" && row.try_get_by_index::<bool>(10)?)
                     || !matches!(state.as_str(), "confirmed" | "candidate")

@@ -6,7 +6,11 @@ use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 #[cfg(test)]
+mod benchmark;
+mod order;
+#[cfg(test)]
 mod tests;
+pub(in crate::api) use order::current as order_current;
 
 const LICENSE: &str = "https://creativecommons.org/licenses/by-sa/4.0/";
 type Result<T> = std::result::Result<T, Failure>;
@@ -219,10 +223,13 @@ struct Evidence {
     tvmaze: String,
     raw: Option<String>,
     aired: bool,
+    maze_position: Option<(i32, i32)>,
 }
 struct ReportData {
     pages: Pages,
     evidence: Vec<Evidence>,
+    links: Vec<order::Link>,
+    missing_fields: bool,
     with_maze: bool,
 }
 
@@ -233,6 +240,15 @@ async fn fetch(
     with_maze: bool,
 ) -> Result<ReportData> {
     let mut pages = Pages::new(show)?;
+    // A reviewed series selection takes precedence over an observed ID.
+    // The two catalogue keys are required. A known TVmaze ID can veto the link.
+    for namespace in ["tvdb", "tmdb", "tvmaze"] {
+        match series.unique(namespace)? {
+            None if namespace == "tvmaze" => {}
+            Some(id) if id.parse::<u64>().ok() == show["ids"][namespace].as_u64() => {}
+            _ => return Err(Failure::Conflict),
+        }
+    }
     let slug = show["show"].as_str().ok_or(Failure::Invalid)?;
     for _ in 0..50 {
         let path = format!("/shows/{slug}?limit=500&offset={}", pages.rows.len());
@@ -250,6 +266,10 @@ async fn fetch(
         return Err(Failure::Conflict);
     }
     let mut positions = BTreeMap::new();
+    let mut missing_fields = pages
+        .rows
+        .iter()
+        .any(|r| key(r, "title").is_none() || r["type"].is_null());
     if with_maze {
         let path = format!("/shows/{}/episodes", positive(&show["ids"]["tvmaze"])?);
         let body = api.get(Provider::Maze, &path).await?;
@@ -273,6 +293,8 @@ async fn fetch(
                 if unique_keys[&k].is_some() {
                     positions.insert(id, (slot, k));
                 }
+            } else if pages.ids.contains(&id) {
+                missing_fields = true;
             }
         }
         if !pages.ids.is_subset(&seen) {
@@ -304,9 +326,13 @@ async fn fetch(
             continue;
         }
         let maze = positive(&r["tvmazeId"])?;
-        let aired = positions
+        let maze_position = positions
             .get(&maze)
-            .is_some_and(|(slot, other)| *slot == (s as u64, n as u64) && other == &k);
+            .filter(|(_, other)| other == &k)
+            .and_then(|((season, number), _)| {
+                Some((i32::try_from(*season).ok()?, i32::try_from(*number).ok()?))
+            });
+        let aired = maze_position == Some((s, n));
         evidence.push(Evidence {
             source: source.clone(),
             decision: ep.decision.clone(),
@@ -315,9 +341,13 @@ async fn fetch(
             tvmaze: maze.to_string(),
             raw: r["type"].as_str().map(str::to_owned),
             aired,
+            maze_position,
         });
     }
+    let links = order::select(series, &evidence);
     Ok(ReportData {
+        missing_fields,
+        links,
         pages,
         evidence,
         with_maze,
@@ -370,22 +400,49 @@ async fn publish(
     let Some(current) = Series::read(&tx, snapshot).await? else {
         return Ok(());
     };
-    if current.selected != series.selected
+    if current.standard != series.standard
+        || current.selected != series.selected
         || current.year != series.year
         || current.items.len() != series.items.len()
         || series.items.iter().any(|(id, e)| {
             current.items.get(id).is_none_or(|x| {
-                x.decision != e.decision || x.blocked != e.blocked || x.selected != e.selected
+                x.decision != e.decision
+                    || x.blocked != e.blocked
+                    || x.selected != e.selected
+                    || x.confirmed_regular != e.confirmed_regular
+                    || x.story != e.story
+                    || x.position != e.position
+                    || x.title != e.title
+                    || x.date != e.date
             })
         })
     {
         return Ok(());
     }
+    // A stale revision, a shortened response or losing the ordering source
+    // must not move the head away from the last complete comparison.
+    let result = match result {
+        Ok(data) if tx.query_one_raw(sql(
+            "SELECT 1 FROM classification_head h JOIN classification_scope c ON c.id=h.scope_id
+             WHERE h.snapshot_id=? AND h.family='fillerlists'
+               AND (c.checked_date>? OR c.last_number>? OR
+                 (? AND EXISTS(SELECT 1 FROM classification_order_link l WHERE l.scope_id=c.id)))",
+            [
+                snapshot.into(),
+                data.pages.show["lastChecked"].as_str().into(),
+                (data.pages.total as i32).into(),
+                (data.missing_fields || !data.with_maze).into(),
+            ],
+        )).await?.is_some() => Err(Failure::Partial),
+        other => other,
+    };
     let mut scope = None;
     let status = match result {
         Err(f) => f.label(),
         Ok(ReportData {
             pages,
+            missing_fields: _,
+            links,
             evidence,
             with_maze,
         }) => {
@@ -394,6 +451,7 @@ async fn publish(
                 &pages.sources,
                 &pages.rows,
                 &evidence,
+                &links,
                 with_maze,
             ));
             let id = Uuid::new_v4().to_string();
@@ -422,6 +480,23 @@ async fn publish(
                     })
                     .collect();
                 super::super::insert(&tx, "classification_evidence", rows, "").await?;
+                let rows = links
+                    .into_iter()
+                    .map(|l| {
+                        [
+                            id.as_str().into(),
+                            l.source.into(),
+                            l.preceding.into(),
+                            l.following.into(),
+                            l.maze.0.into(),
+                            l.maze.1.into(),
+                            pages.show["ids"]["tvdb"].to_string().into(),
+                            pages.show["ids"]["tmdb"].to_string().into(),
+                            l.guard.into(),
+                        ]
+                    })
+                    .collect();
+                super::super::insert(&tx, "classification_order_link", rows, "").await?;
             }
             scope = Some(saved);
             if with_maze {
@@ -500,8 +575,33 @@ pub(in crate::api) struct Proof {
     maze: Option<String>,
     raw: Option<String>,
     aired: Option<bool>,
+    year: Option<i32>,
+    tvdb: Option<String>,
+    tmdb: Option<String>,
+    maze_season: Option<i32>,
+    maze_number: Option<i32>,
+    previous_number: Option<i32>,
+    next_number: Option<i32>,
+    fresh: bool,
 }
 impl Proof {
+    fn alternate(&self, ep: &Episode) -> Option<crate::AlternateOrder> {
+        let n = self.number?;
+        let (previous, next) = (self.previous_number?, self.next_number?);
+        if previous.checked_add(1)? != n || n.checked_add(1)? != next {
+            return None;
+        }
+        Some(crate::AlternateOrder {
+            year: self.year?,
+            tvdb: self.tvdb.clone()?,
+            tmdb: self.tmdb.clone()?,
+            local: (ep.season?, ep.number?),
+            maze: (self.maze_season?, self.maze_number?),
+            previous,
+            next,
+        })
+    }
+
     pub(in crate::api) fn preview(
         &self,
         ep: &Episode,
@@ -523,15 +623,25 @@ impl Proof {
             Claim::read(self.raw.as_deref())
         };
         let proposed = claim.proposal();
-        let supported = strict || (aired && ep.absolute.is_none());
+        let alternate = if !aired && ep.absolute.is_none() && proposed.is_some() {
+            self.alternate(ep)
+        } else {
+            None
+        };
+        let supported = strict
+            || (aired && ep.absolute.is_none())
+            || (alternate.is_some() && self.fresh && review.automatic == EpisodeType::Unknown);
+        let cached = cached || (alternate.is_some() && !self.fresh);
         let eligible = proposed.is_some_and(|k| k.collection_eligible(ep.season));
-        let addition = !cached
+        let addition = alternate.is_none()
+            && !cached
             && supported
             && eligible
             && ep.kind == EpisodeType::Unknown
             && review.manual.is_none()
             && review.conflict.is_none();
-        let discrepancy = !cached
+        let discrepancy = alternate.is_none()
+            && !cached
             && review.manual.is_none()
             && review.conflict.is_none()
             && proposed.is_some()
@@ -548,6 +658,7 @@ impl Proof {
             Claim::Untagged => "No label supplied",
             Claim::Negative => "Negative flag only",
             Claim::Unsupported => "Unsupported classification",
+            Claim::Explicit(_) if alternate.is_some() => "Alternate order · individual review",
             Claim::Explicit(_) if !supported && ep.absolute.is_some() => {
                 "Different broadcast number · check order"
             }
@@ -557,6 +668,7 @@ impl Proof {
             Claim::Explicit(label) => impact(ep.kind, label),
         };
         ClassificationPreview {
+            alternate,
             slug: self.slug.clone(),
             checked: self.checked.clone(),
             number: self.number,
@@ -582,7 +694,10 @@ pub(in crate::api) async fn proofs(
     let mut result = std::collections::HashMap::new();
     let records=db.query_all_raw(sql(
         "SELECT s.id source,c.id scope,c.slug,c.checked_date checked,h.status,x.absolute number,
-                c.last_number last,x.tvmaze_id maze,x.raw_label raw,x.aired_match aired
+                c.last_number last,x.tvmaze_id maze,x.raw_label raw,x.aired_match aired,
+                c.edition_year year,l.tvdb,l.tmdb,l.maze_season,l.maze_number,
+                a.absolute previous_number,b.absolute next_number,
+                h.status='complete' AND h.checked_at BETWEEN ? AND ? AS fresh
          FROM classification_head h JOIN provider_head ph ON ph.snapshot_id=h.snapshot_id
          JOIN source_entry e ON e.id=ph.entry_id
          JOIN source_episode s ON s.entry_id=e.id AND s.available=1
@@ -590,8 +705,15 @@ pub(in crate::api) async fn proofs(
          LEFT JOIN classification_scope c ON c.id=h.scope_id
          LEFT JOIN classification_evidence x ON x.scope_id=c.id AND x.source_episode_id=s.id
              AND x.decision_id=i.decision_id
+         LEFT JOIN classification_order_link l ON l.scope_id=c.id AND l.source_episode_id=x.source_episode_id
+         LEFT JOIN classification_evidence a ON a.scope_id=c.id AND a.source_episode_id=l.preceding
+             AND EXISTS(SELECT 1 FROM current_identity ci JOIN source_episode se ON se.id=ci.source_episode_id
+                        WHERE ci.source_episode_id=l.preceding AND ci.decision_id=a.decision_id AND se.available=1)
+         LEFT JOIN classification_evidence b ON b.scope_id=c.id AND b.source_episode_id=l.following
+             AND EXISTS(SELECT 1 FROM current_identity ci JOIN source_episode se ON se.id=ci.source_episode_id
+                        WHERE ci.source_episode_id=l.following AND ci.decision_id=b.decision_id AND se.available=1)
          WHERE h.family='fillerlists' AND (e.external_key=? OR (? IS NULL AND x.absolute IS NOT NULL))",
-        [only.into(),only.into()])).await?;
+        [(Utc::now().timestamp()-86400).into(),Utc::now().timestamp().into(),only.into(),only.into()])).await?;
     for row in records {
         let p = Proof::from_query_result(&row, "")?;
         result.insert(p.source.clone(), p);

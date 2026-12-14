@@ -747,6 +747,7 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
         Accepted,
         Dismissed,
         Proposals,
+        Alternate,
         Differences,
         Manual,
         Kind(EpisodeType),
@@ -755,6 +756,10 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
         fn includes(self, e: &Episode) -> bool {
             match self {
                 Self::All => true,
+                Self::Alternate => e
+                    .label_review
+                    .as_ref()
+                    .is_some_and(LabelReview::alternate_pending),
                 Self::Differences => e.label_review.as_ref().is_some_and(|r| {
                     !r.dismissed && r.preview.as_ref().is_some_and(|p| p.discrepancy)
                 }),
@@ -782,6 +787,7 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
     let query = use_query_map();
     let mode = query.with_untracked(|q| q.get("labels"));
     let proposals = items.iter().any(|e| Proposals.includes(e));
+    let alternate = items.iter().any(|e| Alternate.includes(e));
     let differences = items.iter().any(|e| Differences.includes(e));
     let accepted = items.iter().any(|e| Accepted.includes(e));
     let dismissed = items.iter().any(|e| Dismissed.includes(e));
@@ -789,6 +795,8 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
         Accepted
     } else if mode.as_deref() == Some("dismissed") && dismissed {
         Dismissed
+    } else if mode.as_deref() == Some("alternate") && alternate {
+        Alternate
     } else if mode.as_deref() == Some("differences") && differences {
         Differences
     } else if mode.as_deref() == Some("proposals") && proposals {
@@ -815,6 +823,9 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
     ];
     if pending > 0 {
         filters.push(Pending);
+    }
+    if alternate {
+        filters.push(Alternate);
     }
     if differences {
         filters.push(Differences);
@@ -886,7 +897,7 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
                                 on:click=move |_| filter.set(kind)
                             >
                                 {if let Kind(k) = kind { Some(view! { <i class=k.label() /> }) } else { None }}
-                                {match kind { All => "All", Collection => "Collection", Pending => "Needs review", Accepted => "Accepted evidence", Dismissed => "Dismissed reviews", Proposals => "Explicit additions", Differences => "Provider differences", Manual => "Your labels", Kind(k) => k.label() }}
+                                {match kind { All => "All", Collection => "Collection", Pending => "Needs review", Accepted => "Accepted evidence", Dismissed => "Dismissed reviews", Proposals => "Explicit additions", Alternate => "Alternate orders", Differences => "Provider differences", Manual => "Your labels", Kind(k) => k.label() }}
                                 <span>{count}</span>
                             </button>
                         }

@@ -27,7 +27,8 @@ pub const REVIEWS: &str = concat!(
     "\n",
     include_str!("017_classification_reviews.sql")
 );
-pub const LATEST: i64 = 17;
+pub const ALTERNATE_ORDER: &str = include_str!("018_alternate_order.sql");
+pub const LATEST: i64 = 18;
 
 fn sql(text: &str) -> Statement {
     Statement::from_string(DbBackend::Sqlite, text)
@@ -112,6 +113,8 @@ async fn verify(db: &DatabaseConnection, path: &Path) -> Result<(), DbErr> {
         "legacy_episode",
         "legacy_record",
         "classification_head",
+        "classification_order_link",
+        "standard_edition",
         "classification_evidence",
         "classification_scope",
         "label_notice",

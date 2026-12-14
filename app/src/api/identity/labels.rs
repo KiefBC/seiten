@@ -87,7 +87,7 @@ impl Evidence {
     }
 
     fn issue(&self, review: &LabelReview) -> String {
-        digest((
+        let issue = digest((
             &self.story,
             &review.conflict,
             review.automatic,
@@ -96,7 +96,11 @@ impl Evidence {
                 .preview
                 .as_ref()
                 .map(|p| (&p.slug, &p.raw, p.number, &p.maze, p.strict, p.aired)),
-        ))
+        ));
+        match review.preview.as_ref().and_then(|p| p.alternate.as_ref()) {
+            Some(order) => digest((issue, order)),
+            None => issue,
+        }
     }
 
     fn apply(&self, ep: &mut Episode, unique: bool) {
@@ -330,6 +334,11 @@ pub(in crate::api) async fn save(
                     .as_ref()
                     .and_then(|p| p.scope.as_deref())
                     .ok_or(Error("Missing provider revision."))?;
+                if review.alternate_pending()
+                    && !super::catalog::filler::order_current(tx, scope, &e.source).await?
+                {
+                    return Err(stale);
+                }
                 let proposed = review
                     .preview
                     .as_ref()
