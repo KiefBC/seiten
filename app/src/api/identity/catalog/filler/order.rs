@@ -175,3 +175,89 @@ pub(in crate::api) async fn current(
     }
     Ok(true)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::super::compare::Episode as Local;
+    use super::*;
+
+    fn window() -> (Series, Vec<Evidence>) {
+        let mut series = Series {
+            standard: true,
+            year: Some(2000),
+            ..Default::default()
+        };
+        let mut rows = vec![];
+        for n in 1..=3 {
+            let source = n.to_string();
+            let story = format!("story{n}");
+            series.items.insert(
+                source.clone(),
+                Local {
+                    confirmed_regular: true,
+                    decision: source.clone(),
+                    story: Some(story.clone()),
+                    position: Some((2, n)),
+                    title: format!("Voyage {n}"),
+                    date: NaiveDate::from_ymd_opt(2000, 1, n as u32),
+                    ..Default::default()
+                },
+            );
+            rows.push(Evidence {
+                decision: source.clone(),
+                source,
+                story,
+                absolute: n + 36,
+                tvmaze: n.to_string(),
+                raw: Some("mixed".into()),
+                aired: false,
+                maze_position: Some((2000, n + 5)),
+            });
+        }
+        (series, rows)
+    }
+    #[test]
+    fn alternate_order_requires_three_distinct_current_regular_stories() {
+        let (s, e) = window();
+        assert_eq!(select(&s, &e).len(), 1);
+        for change in [
+            |a: &mut Local| a.blocked = true,
+            |a: &mut Local| a.story = Some("story2".into()),
+            |a: &mut Local| a.decision = "revised".into(),
+            |a: &mut Local| a.confirmed_regular = false,
+            |a: &mut Local| a.position = Some((0, 1)),
+            |a: &mut Local| a.position = Some((1, 1)),
+            |a: &mut Local| a.position = None,
+            |a: &mut Local| a.title = "Episode 1".into(),
+            |a: &mut Local| a.title = "Untitled".into(),
+            |a: &mut Local| a.date = None,
+        ] {
+            let (mut s, e) = window();
+            change(s.items.get_mut("1").unwrap());
+            assert!(select(&s, &e).is_empty());
+        }
+    }
+
+    #[test]
+    fn alternate_order_rejects_offsets_cuts_collisions_and_unlinked_neighbours() {
+        let (mut s, mut e) = window();
+        assert!(select(&s, &e[1..]).is_empty());
+        s.standard = false;
+        assert!(select(&s, &e).is_empty());
+        s.standard = true;
+        e[2].absolute += 1;
+        assert!(select(&s, &e).is_empty());
+        e[2].absolute -= 1;
+        e[2].maze_position = None;
+        assert!(select(&s, &e).is_empty());
+        e[2].maze_position = Some((1, 40));
+        s.items.insert(
+            "4".into(),
+            Local {
+                position: Some((2, 1)),
+                ..Default::default()
+            },
+        );
+        assert!(select(&s, &e).is_empty());
+    }
+}

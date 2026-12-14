@@ -1,6 +1,8 @@
 //! Offline benchmark. Only the scorer sees the reference decisions.
 mod frozen_upgrade;
+mod inference;
 mod order_tests;
+mod phase3e;
 use super::*;
 
 #[test]
@@ -216,6 +218,8 @@ struct Report {
     alternate_by_series: BTreeMap<String, usize>,
     experiment_differences: Option<usize>,
     preview_differences: Option<usize>,
+    // Compatibility with the original paired benchmark output.
+    saved_set_differences: Option<usize>,
     #[serde(skip)]
     selected: BTreeMap<String, EpisodeType>,
     applied_numbers: NumberComparison,
@@ -287,8 +291,9 @@ async fn evaluate(
     state: &AppState,
     shows: &[Sample],
     experiment: &BTreeMap<String, EpisodeType>,
-    mut reference: BTreeMap<String, Reference>,
+    root: &Path,
 ) -> Report {
+    let reference: BTreeMap<String, Reference> = read(root, "reference.json");
     let ids = identities(state).await;
     let distinct = ids.values().flatten().collect::<BTreeSet<_>>();
     assert_eq!(
@@ -310,7 +315,7 @@ async fn evaluate(
         assert_eq!(episodes.len(), sample.items.len());
         for (episode, item) in episodes.into_iter().zip(&sample.items) {
             let key = &item.rating_key;
-            let old = reference.remove(key).expect("unmatched local item");
+            let old = reference.get(key).expect("unmatched local item");
             assert!(
                 old.matches(show, episode.season, episode.number)
                     && old.matches(show, item.parent_index, item.index),
@@ -387,8 +392,29 @@ async fn evaluate(
             );
         }
     }
-    assert!(reference.is_empty(), "some reference episodes disappeared");
+    assert_eq!(
+        results.len(),
+        reference.len(),
+        "some reference episodes disappeared"
+    );
     assert_eq!(results.len(), ids.len());
+    // Optional research sets never enter the matcher or the state database.
+    if root.join("experiments.json").exists() {
+        let sets = phase3e::experiments(root);
+        let saved = &sets.fl_two_neighbours;
+        report.experiment_differences = Some(differences(saved, experiment));
+        report.preview_differences = Some(differences(saved, &report.selected));
+        // Paired projections assume the historical strict policy was applied.
+        if with_auto_policy("complete") {
+            assert_eq!(
+                report.experiment_differences,
+                Some(0),
+                "historical experiment no longer reproduces"
+            );
+            phase3e::compare(sets, &reference, &results, &report.selected);
+            report.saved_set_differences = report.preview_differences;
+        }
+    }
     report.result_digest = fingerprint(&results);
     report.alternate_digest = fingerprint(&alternate_positions);
     report
@@ -411,11 +437,7 @@ async fn frozen_preview_without_automatic_labels() {
     replay().await;
 }
 
-async fn replay() {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("SEITEN_BENCHMARK_DIR").expect("set SEITEN_BENCHMARK_DIR"),
-    );
-    let input: Fixture = read(&root, "fixture.json");
+async fn fresh(input: &Fixture) -> AppState {
     assert!(!input.shows.is_empty());
     let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
     identity::initialize(&db).await.unwrap();
@@ -426,6 +448,15 @@ async fn replay() {
         db,
     );
     import(&state, &input.shows).await;
+    state
+}
+
+async fn replay() {
+    let root = std::path::PathBuf::from(
+        std::env::var_os("SEITEN_BENCHMARK_DIR").expect("set SEITEN_BENCHMARK_DIR"),
+    );
+    let input: Fixture = read(&root, "fixture.json");
+    let state = fresh(&input).await;
     let ids = identities(&state).await;
     let mut previous = None;
     for _ in 0..2 {
@@ -437,13 +468,7 @@ async fn replay() {
             "classification changed identity"
         );
         let experiment = experiment(&state, &input).await;
-        let mut result = evaluate(
-            &state,
-            &input.shows,
-            &experiment,
-            read(&root, "reference.json"),
-        )
-        .await;
+        let result = evaluate(&state, &input.shows, &experiment, &root).await;
         if !with_auto_policy("complete") {
             assert_eq!((result.fresh.covered, result.fresh.eligible), (0, 0));
             assert!(state
@@ -452,21 +477,6 @@ async fn replay() {
                 .await
                 .unwrap()
                 .is_none());
-        }
-        // Optional research sets never enter the matcher or the state database.
-        if root.join("experiments.json").exists() {
-            let manifest: Value =
-                serde_json::from_slice(&std::fs::read(root.join("run.json")).unwrap()).unwrap();
-            let bytes = std::fs::read(root.join("experiments.json")).unwrap();
-            assert_eq!(
-                manifest["files"]["experiments.json"],
-                format!("{:x}", Sha256::digest(&bytes))
-            );
-            let mut experiments: Value = serde_json::from_slice(&bytes).unwrap();
-            let saved: BTreeMap<String, EpisodeType> =
-                serde_json::from_value(experiments["sets"]["fl_two_neighbours"].take()).unwrap();
-            result.experiment_differences = Some(differences(&saved, &experiment));
-            result.preview_differences = Some(differences(&saved, &result.selected));
         }
         let json = serde_json::to_string(&result).unwrap();
         if let Some(first) = previous {
