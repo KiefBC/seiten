@@ -647,9 +647,9 @@ async fn v7_upgrade_associates_settled_sidecars_without_opening_media() {
     state
         .db
         .execute_unprepared(
-            "DROP TABLE hash_job; DROP TABLE observation_content; DROP TABLE media_digest; DROP TABLE media_content;
+            concat!(include_str!("../identity/tests/drop_catalog.sql"),"DROP TABLE hash_job; DROP TABLE observation_content; DROP TABLE media_digest; DROP TABLE media_content;
         DROP TABLE media_stream; DROP TABLE media_probe; DROP TABLE sidecar_link;
-        DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>7;",
+        DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>7;"),
         )
         .await
         .unwrap();

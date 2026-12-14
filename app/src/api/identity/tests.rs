@@ -870,7 +870,7 @@ async fn upgrade_from_v2_keeps_provider_decisions_and_adds_season_scope() {
     let links = value(&db, LINKS).await;
     remove_scanner_tables(&db).await;
     db.execute_unprepared(
-        "DROP TABLE episode_binding; DROP TABLE IF EXISTS episode_review; DROP TABLE IF EXISTS season_guide; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>2",
+        concat!(include_str!("../identity/tests/drop_catalog.sql"),"DROP TABLE episode_binding; DROP TABLE IF EXISTS episode_review; DROP TABLE IF EXISTS season_guide; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>2"),
     )
     .await
     .unwrap();
@@ -1379,7 +1379,7 @@ async fn hunter_v3_upgrade_keeps_saved_seasons() {
     let rule = value(&db, "SELECT rule_id FROM season_guide").await;
     remove_scanner_tables(&db).await;
     db.execute_unprepared(
-        "DROP TABLE episode_binding; DROP TABLE episode_review; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>=4",
+        concat!(include_str!("../identity/tests/drop_catalog.sql"),"DROP TABLE episode_binding; DROP TABLE episode_review; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>=4"),
     )
     .await
     .unwrap();
@@ -1625,7 +1625,7 @@ async fn episode_guid_upgrade_keeps_existing_links() {
     let before = value(&db, LINKS).await;
     remove_scanner_tables(&db).await;
     db.execute_unprepared(
-        "DROP TABLE IF EXISTS episode_binding; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>4",
+        concat!(include_str!("../identity/tests/drop_catalog.sql"),"DROP TABLE IF EXISTS episode_binding; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>4"),
     )
     .await
     .unwrap();
@@ -1720,7 +1720,7 @@ async fn special_guid_preserves_regular_v5_bindings_and_does_not_create_guide_po
     initialize(&db).await.unwrap();
     remove_scanner_tables(&db).await;
     db.execute_unprepared(
-        "DROP TABLE episode_binding; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>5",
+        concat!(include_str!("../identity/tests/drop_catalog.sql"),"DROP TABLE episode_binding; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>5"),
     )
     .await
     .unwrap();
@@ -1797,11 +1797,11 @@ async fn scanner_upgrade_keeps_v6_bindings_in_place_and_rolls_back_conflicts() {
     let links = value(&db, LINKS).await;
     remove_scanner_tables(&db).await;
     db.execute_unprepared(
-        "
+        concat!(include_str!("../identity/tests/drop_catalog.sql"),"
         DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>6;
         CREATE INDEX preserve_v6 ON episode_binding(season);
         CREATE TABLE media_job (unexpected TEXT);
-    ",
+    "),
     )
     .await
     .unwrap();
@@ -1820,7 +1820,7 @@ async fn scanner_upgrade_keeps_v6_bindings_in_place_and_rolls_back_conflicts() {
     );
     db.execute_unprepared("DROP TABLE media_job").await.unwrap();
     initialize(&db).await.unwrap();
-    assert_eq!(value(&db, "SELECT group_concat(version, ',') FROM (SELECT version FROM identity_migration ORDER BY version)").await, "1,2,3,4,5,6,7,8,9,10,11,12,13,14");
+    assert_eq!(value(&db, "SELECT group_concat(version, ',') FROM (SELECT version FROM identity_migration ORDER BY version)").await, "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15");
     assert_eq!(
         value(
             &db,
@@ -1862,12 +1862,12 @@ async fn probe_upgrade_preserves_v7_and_rolls_back_partial_schema() {
     let links = value(&db, LINKS).await;
     super::drop_evidence(&db).await;
     db.execute_unprepared(
-        "DROP TABLE hash_job; DROP TABLE observation_content; DROP TABLE media_digest; DROP TABLE media_content;
+        concat!(include_str!("../identity/tests/drop_catalog.sql"),"DROP TABLE hash_job; DROP TABLE observation_content; DROP TABLE media_digest; DROP TABLE media_content;
         DROP TABLE IF EXISTS media_stream;
         DROP TABLE IF EXISTS media_probe; DROP TABLE IF EXISTS sidecar_link;
         DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>7;
         INSERT INTO media_root(id,config_digest) VALUES('local','original');
-        CREATE TABLE media_stream (unexpected TEXT);",
+        CREATE TABLE media_stream (unexpected TEXT);"),
     )
     .await
     .unwrap();
@@ -1905,11 +1905,11 @@ async fn content_upgrade_is_atomic_and_preserves_v8() {
     let links = value(&db, LINKS).await;
     super::drop_evidence(&db).await;
     db.execute_unprepared(
-        "DROP TABLE IF EXISTS hash_job; DROP TABLE IF EXISTS observation_content;
+        concat!(include_str!("../identity/tests/drop_catalog.sql"),"DROP TABLE IF EXISTS hash_job; DROP TABLE IF EXISTS observation_content;
         DROP TABLE IF EXISTS media_digest; DROP TABLE IF EXISTS media_content;
         DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>8;
         INSERT INTO media_root(id,config_digest) VALUES('keep','original');
-        CREATE TABLE hash_job(unexpected TEXT);",
+        CREATE TABLE hash_job(unexpected TEXT);"),
     )
     .await
     .unwrap();
@@ -1946,9 +1946,9 @@ async fn evidence_upgrade_rolls_back_and_preserves_v9() {
     let links = value(&db, LINKS).await;
     super::drop_evidence(&db).await;
     db.execute_unprepared(
-        "DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>9;
+        concat!(include_str!("../identity/tests/drop_catalog.sql"),"DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>9;
         INSERT INTO media_content VALUES('keep',42,'blake3','example');
-        CREATE TABLE media_claim(unexpected TEXT);",
+        CREATE TABLE media_claim(unexpected TEXT);"),
     )
     .await
     .unwrap();
@@ -1983,11 +1983,11 @@ async fn notification_upgrade_rolls_back_and_preserves_v10() {
     initialize(&db).await.unwrap();
     let links = value(&db, LINKS).await;
     db.execute_unprepared(
-        "DROP TABLE episode_label; DROP TABLE unlisted_review; DROP TABLE unlisted_candidate; DROP TABLE unlisted_comparison;
+        concat!(include_str!("../identity/tests/drop_catalog.sql"),"DROP TABLE episode_label; DROP TABLE unlisted_review; DROP TABLE unlisted_candidate; DROP TABLE unlisted_comparison;
         DROP TABLE media_change; DROP TABLE media_target_run; DROP TABLE media_delivery;
       DROP TABLE IF EXISTS media_signal; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>10;
       INSERT INTO media_audit VALUES('snapshot','config',12,0,1);
-      CREATE TABLE media_signal(unexpected TEXT);",
+      CREATE TABLE media_signal(unexpected TEXT);"),
     )
     .await
     .unwrap();
@@ -2025,11 +2025,11 @@ async fn unlisted_upgrade_rolls_back_and_preserves_v11() {
     initialize(&db).await.unwrap();
     let links = value(&db, LINKS).await;
     db.execute_unprepared(
-        "DROP TABLE episode_label; DROP TABLE IF EXISTS unlisted_review;
+        concat!(include_str!("../identity/tests/drop_catalog.sql"),"DROP TABLE episode_label; DROP TABLE IF EXISTS unlisted_review;
         DROP TABLE IF EXISTS unlisted_candidate; DROP TABLE IF EXISTS unlisted_comparison;
         DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>11;
         INSERT INTO media_audit VALUES('snapshot','config',12,0,1);
-        CREATE TABLE unlisted_review(unexpected TEXT);",
+        CREATE TABLE unlisted_review(unexpected TEXT);"),
     )
     .await
     .unwrap();
@@ -2157,7 +2157,7 @@ async fn classification_upgrade_rolls_back_and_preserves_v12() {
     legacy(&db).await;
     initialize(&db).await.unwrap();
     let links = value(&db, LINKS).await;
-    db.execute_unprepared("DROP TABLE IF EXISTS episode_label; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>12; CREATE TABLE episode_label (bad TEXT)").await.unwrap();
+    db.execute_unprepared(concat!(include_str!("../identity/tests/drop_catalog.sql"),"DROP TABLE IF EXISTS episode_label; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>12; CREATE TABLE episode_label (bad TEXT)")).await.unwrap();
     assert!(initialize(&db).await.is_err());
     assert_eq!(migration::check_version(&db).await.unwrap(), 12);
     db.execute_unprepared("DROP TABLE episode_label")
@@ -2388,7 +2388,7 @@ async fn reviewed_filename_binding_requires_corroboration_and_survives_only_unch
 async fn offline_archive_is_empty_on_fresh_install_and_versions_the_upgrade() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     initialize(&db).await.unwrap();
-    assert_eq!(migration::check_version(&db).await.unwrap(), 14);
+    assert_eq!(migration::check_version(&db).await.unwrap(), 15);
     assert_eq!(
         value(&db, "SELECT CAST(count(*) AS TEXT) FROM legacy_episode").await,
         "0"
@@ -2400,7 +2400,7 @@ async fn offline_archive_is_empty_on_fresh_install_and_versions_the_upgrade() {
 }
 
 async fn upgrade_snapshot(db: &DatabaseConnection) {
-    db.execute_unprepared("DROP TABLE legacy_episode; DROP TABLE legacy_record; DELETE FROM identity_migration WHERE version=14").await.unwrap();
+    db.execute_unprepared(concat!(include_str!("../identity/tests/drop_catalog.sql"),"DROP TABLE legacy_episode; DROP TABLE legacy_record; DELETE FROM identity_migration WHERE version>=14")).await.unwrap();
     let before = value(db, LINKS).await;
     initialize(db).await.unwrap();
     assert!(initialize(db).await.unwrap().is_none());
@@ -2409,7 +2409,7 @@ async fn upgrade_snapshot(db: &DatabaseConnection) {
 #[tokio::test]
 async fn failed_archive_leaves_v13_retryable() {
     let db = migrated().await;
-    db.execute_unprepared("DROP TABLE legacy_episode; DROP TABLE legacy_record; DELETE FROM identity_migration WHERE version=14; UPDATE plex_shows SET episodes='invalid'").await.unwrap();
+    db.execute_unprepared(concat!(include_str!("../identity/tests/drop_catalog.sql"),"DROP TABLE legacy_episode; DROP TABLE legacy_record; DELETE FROM identity_migration WHERE version>=14; UPDATE plex_shows SET episodes='invalid'")).await.unwrap();
     assert!(initialize(&db).await.is_err());
     assert_eq!(migration::check_version(&db).await.unwrap(), 13);
     assert_eq!(

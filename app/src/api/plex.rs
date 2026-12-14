@@ -67,6 +67,10 @@ pub(super) struct Tag {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Item {
     pub rating_key: String,
+    #[serde(skip_serializing)]
+    pub guid: Option<String>,
+    #[serde(rename = "type", skip_serializing)]
+    pub media_type: Option<String>,
     #[serde(default)]
     pub title: String,
     #[serde(skip_serializing)]
@@ -458,22 +462,38 @@ impl Plex {
     }
 
     pub async fn shows(&self, section: &Section) -> Result<Vec<Item>> {
-        self.items(
-            &format!("/library/sections/{}/all?includeGuids=1", section.key),
-            &section.key,
-        )
-        .await
+        let items = self
+            .items(
+                &format!("/library/sections/{}/all?includeGuids=1", section.key),
+                &section.key,
+            )
+            .await?;
+        if items
+            .iter()
+            .any(|item| item.media_type.as_deref().is_some_and(|k| k != "show"))
+        {
+            return Err(INVALID);
+        }
+        Ok(items)
     }
 
     pub async fn episode_parts(&self, id: &str, section: &str) -> Result<Vec<Item>> {
         if !numeric(id) {
             return Err(INVALID);
         }
-        self.items(
-            &format!("/library/metadata/{id}/allLeaves?includeGuids=1"),
-            section,
-        )
-        .await
+        let items = self
+            .items(
+                &format!("/library/metadata/{id}/allLeaves?includeGuids=1"),
+                section,
+            )
+            .await?;
+        if items
+            .iter()
+            .any(|item| item.media_type.as_deref().is_some_and(|k| k != "episode"))
+        {
+            return Err(INVALID);
+        }
+        Ok(items)
     }
 
     pub async fn episodes(

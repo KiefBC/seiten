@@ -15,6 +15,7 @@ use crate::EpisodeType;
 
 pub(super) mod archive;
 pub mod automatic;
+pub mod catalog;
 pub(super) mod external;
 pub(super) mod file_titles;
 mod kai;
@@ -105,8 +106,13 @@ pub async fn initialize(db: &DatabaseConnection) -> Result<Option<PathBuf>, DbEr
         tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(13)")
             .await?;
     }
-    tx.execute_unprepared(migration::ARCHIVE).await?;
-    archive::freeze(&tx, version).await?;
+    if version < 14 {
+        tx.execute_unprepared(migration::ARCHIVE).await?;
+        archive::freeze(&tx, version).await?;
+        tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(14)")
+            .await?;
+    }
+    tx.execute_unprepared(migration::CATALOG).await?;
     migration::finish(&tx).await?;
     tx.commit().await?;
     Ok(backup)

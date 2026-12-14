@@ -40,6 +40,7 @@ pub struct AppState {
     // is nested only around mutations, so scanner receipts can still commit.
     library_gate: Arc<Mutex<()>>,
     writer: Arc<Mutex<()>>,
+    provider_gate: Arc<Mutex<std::collections::BTreeMap<&'static str, tokio::time::Instant>>>,
     auditing: Arc<Mutex<()>>,
     job: Arc<Mutex<Job>>,
     discovery: Arc<api::discovery::Cache>,
@@ -68,6 +69,7 @@ impl AppState {
             discovery: Arc::new(api::discovery::Cache::from_env()),
             library_gate: Default::default(),
             writer: Default::default(),
+            provider_gate: Default::default(),
             auditing: Default::default(),
         }
     }
@@ -149,6 +151,11 @@ async fn get_suggestions(tag: String) -> Result<Vec<Pick>, ServerFnError> {
 #[server]
 async fn get_show_info(id: String) -> Result<ShowInfo, ServerFnError> {
     Ok(api::discovery::info(&expect_context::<AppState>(), &id).await?)
+}
+
+#[server]
+async fn get_provider_identity(id: String) -> Result<IdentityPreview, ServerFnError> {
+    Ok(api::identity::catalog::preview(&expect_context::<AppState>(), &id).await?)
 }
 
 #[server]

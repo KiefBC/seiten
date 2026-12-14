@@ -419,3 +419,12 @@ impl UnlistedKind {
         Self::ALL.into_iter().find(|kind| kind.code() == code)
     }
 }
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+pub struct IdentityPreview {
+    pub series: Vec<(String, String)>,
+    pub observed: usize,
+    pub messages: Vec<String>,
+    pub providers: Vec<(String, String)>,
+    pub episodes: Vec<String>,
+}

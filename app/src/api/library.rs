@@ -369,6 +369,7 @@ async fn sync(state: &AppState, plex: Plex) -> Result<String> {
     )
     .await;
     let mut rows = vec![];
+    let mut captures = Vec::new();
     let mut identifiers = super::identity::external::Snapshot::default();
     let mut matched = 0;
     let now = Local::now();
@@ -384,6 +385,9 @@ async fn sync(state: &AppState, plex: Plex) -> Result<String> {
                 show.year,
             )
             .await?;
+        captures.push(super::identity::catalog::Capture::new(
+            &section, &show, &items,
+        ));
         identifiers.observe(&show.rating_key, &items);
         if slug.is_some() {
             if let Some(guide) = slug.as_ref().and_then(|k| cached.get(k)) {
@@ -442,8 +446,12 @@ async fn sync(state: &AppState, plex: Plex) -> Result<String> {
     }
     super::identity::sync_library(&tx, &machine, &sections).await?;
     identifiers.apply(&tx).await?;
+    for capture in captures {
+        capture.save(&tx, &machine).await?;
+    }
     let supplemental = super::identity::seasons::supplemental_count(&tx).await?;
     tx.commit().await?;
+    super::identity::catalog::schedule(state.clone());
     let mut message = format!("Synced {total} series · {matched} matched to saved guides.");
     if supplemental > 0 {
         message.push_str(&format!(" {supplemental} more with historical labels."));

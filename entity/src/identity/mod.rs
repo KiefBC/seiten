@@ -20,7 +20,8 @@ pub const NOTIFICATIONS: &str = include_str!("011_notifications.sql");
 pub const UNLISTED: &str = include_str!("012_unlisted.sql");
 pub const LABELS: &str = include_str!("013_episode_labels.sql");
 pub const ARCHIVE: &str = include_str!("014_legacy_archive.sql");
-pub const LATEST: i64 = 14;
+pub const CATALOG: &str = include_str!("015_provider_identity.sql");
+pub const LATEST: i64 = 15;
 
 fn sql(text: &str) -> Statement {
     Statement::from_string(DbBackend::Sqlite, text)
@@ -104,6 +105,14 @@ async fn verify(db: &DatabaseConnection, path: &Path) -> Result<(), DbErr> {
         "episode_label",
         "legacy_episode",
         "legacy_record",
+        "provider_candidate",
+        "provider_reference",
+        "provider_check",
+        "plex_guid",
+        "provider_head",
+        "provider_snapshot",
+        "provider_change",
+        "provider_cursor",
         "episode_binding",
         "classification_claim",
         "media_root",
