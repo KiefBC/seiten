@@ -6,6 +6,8 @@ use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 #[cfg(test)]
+mod benchmark;
+#[cfg(test)]
 mod tests;
 
 const LICENSE: &str = "https://creativecommons.org/licenses/by-sa/4.0/";

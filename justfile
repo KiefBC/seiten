@@ -46,3 +46,7 @@ e2e: build
 
 # Install browser dependencies and run every check from a clean checkout
 ci: setup check e2e
+
+# Replay private benchmark inputs twice in an empty, in-memory database
+benchmark-classification:
+    LEPTOS_OUTPUT_NAME=seiten SEITEN_AUTO_CLASSIFY=1 cargo test --workspace --locked classification_benchmark -- --ignored --nocapture
