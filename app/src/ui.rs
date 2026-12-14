@@ -1,9 +1,15 @@
+mod navigation;
+use navigation::SiteHeader;
+mod settings;
+pub use settings::SettingsPage;
 mod tags;
 use tags::{TagPage, TagPicker, Tags};
 mod details;
 use details::{Detail, EpisodeRow};
+mod calendar;
 mod discover;
 use crate::*;
+use calendar::Calendar;
 use discover::Discover;
 use leptos::reactive::spawn_local;
 use leptos_router::hooks::{use_navigate, use_query_map};
@@ -20,8 +26,13 @@ const GUIDES: [(&str, &str); 6] = [
 #[component]
 fn Icon(name: &'static str) -> impl IntoView {
     let path = match name {
+        "menu" => "M3 6h18M3 12h18M3 18h18",
+        "settings" => "M4 6h3m4 0h9M4 12h9m4 0h3M4 18h3m4 0h9M11 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM17 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM11 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z",
+        "pulse" => "M2 12h5l3-8 4 16 3-8h5",
+        "clock" => "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2",
         "tag" => "M3 4v8l9 9 9-9-9-9H4a1 1 0 0 0-1 1ZM8 8h.01",
         "home" => "M3 10 12 3l9 7v10h-6v-7H9v7H3Z",
+        "calendar" => "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 3v4m10-4v4M3 10h18M8 14h1m3 0h1m3 0h1m-9 3h1m3 0h1",
         "pause" => "M8 5v14m8-14v14",
         "play" => "M7 4v16l12-8Z",
         "external" => "M8 16 19 5M9 5h10v10",
@@ -156,6 +167,48 @@ impl Controls {
         });
     }
 
+    fn link_anidb(self, id: String, slug: String, aid: i32) {
+        self.busy.set(true);
+        self.message("Checking the series match…".into(), false);
+        spawn_local(async move {
+            match link_anidb(id, slug, aid).await {
+                Ok(text) => {
+                    self.message(text, false);
+                    self.reload().await;
+                }
+                Err(e) => self.fail(e),
+            }
+        });
+    }
+
+    fn review(self, id: String, tokens: Vec<String>, approve: bool) {
+        self.busy.set(true);
+        self.message("Checking episode matches…".into(), false);
+        spawn_local(async move {
+            match review_episodes(id, tokens, approve).await {
+                Ok(text) => {
+                    self.message(text, false);
+                    self.reload().await;
+                }
+                Err(e) => self.fail(e),
+            }
+        });
+    }
+
+    fn season_guide(self, id: String, season: i32, input: Option<String>, first: i32) {
+        self.busy.set(true);
+        self.message("Checking the season guide…".into(), false);
+        spawn_local(async move {
+            match set_season_guide(id, season, input, first).await {
+                Ok(text) => {
+                    self.message(text, false);
+                    self.reload().await;
+                }
+                Err(e) => self.fail(e),
+            }
+        });
+    }
+
     fn collection(self, id: String) {
         self.busy.set(true);
         self.message("Checking episodes and collections in Plex…".into(), false);
@@ -220,9 +273,13 @@ fn Dashboard(initial: Library) -> impl IntoView {
         query.with(|q| q.get("tab").as_deref() == Some("guides"))
             || selected.get().is_some_and(|s| s.starts_with("guide:"))
     });
+    let calendar = Memo::new(move |_| {
+        selected.get().is_none() && query.with(|q| q.get("tab").as_deref() == Some("calendar"))
+    });
     let home = Memo::new(move |_| {
         selected.get().is_none()
             && !guides.get()
+            && !calendar.get()
             && query.with(|q| q.get("tab").as_deref() != Some("library"))
     });
     let configured = move || ui.data.with(|d| d.configured);
@@ -247,47 +304,38 @@ fn Dashboard(initial: Library) -> impl IntoView {
             ui.poll();
         }
     });
+    let active = Signal::derive(move || {
+        if home.get() {
+            "home"
+        } else if guides.get() {
+            "book"
+        } else if calendar.get() {
+            "calendar"
+        } else {
+            "library"
+        }
+    });
     view! {
-        <header>
-            <div class="wrap bar">
-                <a class="brand" href="/">
-                    <img alt="" src="/seiten.svg" />
-                    "Seiten"
-                </a>
-                <nav aria-label="Main">
-                    <a class:active=move || home.get() href="/">
-                        <Icon name="home" />
-                        "Home"
-                    </a>
-                    <a class:active=move || !home.get() && !guides.get() href="/?tab=library">
-                        <Icon name="library" />
-                        "Library"
-                    </a>
-                    <a class:active=move || guides.get() href="/?tab=guides">
-                        <Icon name="book" />
-                        "Guides"
-                    </a>
-                </nav>
-                <Show when=move || home.get()>
-                    <div class="quick-sync">
-                        <SyncButton />
-                    </div>
-                </Show>
-                <button
-                    class="status"
-                    aria-label=move || if configured() { "Plex configured" } else { "Set up Plex" }
-                    class:ready=configured
-                    aria-expanded=move || ui.setup.get().to_string()
-                    on:click=move |_| ui.setup.update(|v| *v = !*v)
-                >
-                    <i />
-                    <span>
-                        {move || if configured() { "Plex configured" } else { "Set up Plex" }}
-                    </span>
-                    <Icon name="server" />
-                </button>
-            </div>
-        </header>
+        <SiteHeader active>
+            <Show when=move || home.get()>
+                <div class="quick-sync">
+                    <SyncButton />
+                </div>
+            </Show>
+            <button
+                class="status"
+                aria-label=move || if configured() { "Plex configured" } else { "Set up Plex" }
+                class:ready=configured
+                aria-expanded=move || ui.setup.get().to_string()
+                on:click=move |_| ui.setup.update(|v| *v = !*v)
+            >
+                <i />
+                <span>
+                    {move || if configured() { "Plex configured" } else { "Set up Plex" }}
+                </span>
+                <Icon name="server" />
+            </button>
+        </SiteHeader>
         <Show when=move || ui.setup.get()>
             <div class="setup wrap">
                 <button
@@ -307,6 +355,7 @@ fn Dashboard(initial: Library) -> impl IntoView {
                 <p>
                     "The library setting is optional. Enter TV library names or IDs separated by commas to import every show in those libraries."
                 </p>
+                <a href="/settings">"View all settings"</a>
             </div>
         </Show>
         {move || {
@@ -336,6 +385,9 @@ fn Dashboard(initial: Library) -> impl IntoView {
                         .filter(|s| s.plex != tab)
                         .cloned()
                         .collect();
+                    if calendar.get() {
+                        return view! { <Calendar shows=shows /> }.into_any();
+                    }
                     if !tab {
                         if let Some(tag) = query.with(|q| q.get("tag")) {
                             let from = query.with(|q| q.get("from"));
@@ -383,7 +435,7 @@ fn Dashboard(initial: Library) -> impl IntoView {
 fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl IntoView {
     let total = shows.len();
     let count: usize = shows.iter().map(|s| s.total).sum();
-    let canon: usize = shows.iter().map(|s| s.canon).sum();
+    let eligible: usize = shows.iter().map(|s| s.eligible).sum();
     let search = RwSignal::new(String::new());
     let sort = RwSignal::new(String::from("Title"));
     let shows = StoredValue::new(shows);
@@ -394,7 +446,7 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
                 {if guides {
                     view! {
                         <p>
-                            "Save an AnimeFillerList guide or open a matched series to create a canon collection in Plex."
+                            "Save an AnimeFillerList guide or open a matched series to create a collection in Plex."
                         </p>
                         <Import />
                     }
@@ -420,8 +472,8 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
                                         " episodes"
                                     </span>
                                     <span>
-                                        <b>{canon}</b>
-                                        " canon"
+                                        <b>{eligible}</b>
+                                        " eligible"
                                     </span>
                                 </div>
                             }
@@ -464,7 +516,7 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
                                         >
                                             <option value="Title">"A–Z"</option>
                                             <option value="Episodes">"Episodes"</option>
-                                            <option value="Canon">"Canon"</option>
+                                            <option value="Eligible">"Eligible"</option>
                                             <option value="Year">"Year"</option>
                                         </select>
                                     </label>
@@ -485,7 +537,7 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
                                         "Episodes" => {
                                             list.sort_by_key(|s| std::cmp::Reverse(s.total))
                                         }
-                                        "Canon" => list.sort_by_key(|s| std::cmp::Reverse(s.canon)),
+                                        "Eligible" => list.sort_by_key(|s| std::cmp::Reverse(s.eligible)),
                                         "Year" => list.sort_by_key(|s| std::cmp::Reverse(s.year)),
                                         _ => {}
                                     }
@@ -640,12 +692,12 @@ fn Card(show: Summary) -> impl IntoView {
                 <strong>{show.title}</strong>
                 <small>
                     {format!("{} eps", show.total)}" · "
-                    <span class:canon=(show.canon
+                    <span class:canon=(show.eligible
                         > 0)>
                         {if show.slug.is_none() {
                             "Unmatched".into()
                         } else {
-                            format!("{} canon", show.canon)
+                            format!("{} eligible", show.eligible)
                         }}
                     </span>
                 </small>
@@ -709,18 +761,46 @@ fn SyncButton() -> impl IntoView {
 #[component]
 fn EpisodeList(items: Vec<Episode>, plex: bool) -> impl IntoView {
     use EpisodeType::*;
-    let initial = items
+    let unknown = items
         .iter()
-        .any(|e| e.kind.group() == Canon)
-        .then_some(Canon);
+        .filter(|e| e.season.is_some_and(|s| s > 0) && e.kind == Unknown)
+        .count();
+    let identified = items
+        .iter()
+        .filter(|e| e.season.is_some_and(|s| s > 0) && e.plex_identified && e.kind == Unknown)
+        .count();
+    let hints = items.iter().filter(|e| e.anidb_hint.is_some()).count();
+    #[derive(Clone, Copy, PartialEq)]
+    enum Filter {
+        All,
+        Collection,
+        Kind(EpisodeType),
+    }
+    impl Filter {
+        fn includes(self, e: &Episode) -> bool {
+            match self {
+                Self::All => true,
+                Self::Collection => e.kind.collection_eligible(e.season),
+                Self::Kind(kind) => kind == e.kind.group(),
+            }
+        }
+    }
+    use Filter::*;
+    let initial = if items.iter().any(|e| Collection.includes(e)) {
+        Collection
+    } else {
+        All
+    };
     let filter = RwSignal::new(initial);
-    let filters = [None, Some(Canon), Some(Mixed), Some(Filler), Some(Unknown)];
-    let counts = filters.map(|kind| {
-        items
-            .iter()
-            .filter(|e| kind.is_none_or(|k| k == e.kind.group()))
-            .count()
-    });
+    let filters = [
+        All,
+        Collection,
+        Kind(Canon),
+        Kind(Mixed),
+        Kind(Filler),
+        Kind(Unknown),
+    ];
+    let counts = filters.map(|kind| items.iter().filter(|e| kind.includes(e)).count());
     // Plex supplies season and episode order. Reverse only this view's copy.
     let mut items = items;
     if plex {
@@ -728,6 +808,14 @@ fn EpisodeList(items: Vec<Episode>, plex: bool) -> impl IntoView {
     }
     let items = StoredValue::new(items);
     view! {
+        {(plex && unknown>0).then(||{
+            let label=if unknown==1 {"1 regular episode has".to_string()}else{format!("{unknown} regular episodes have")};
+            view!{<p class="guide-hint classification-note">
+                {format!("{label} unknown filler status. These episodes are excluded from collections.")}
+                {(identified>0).then(||format!(" Identified through Plex ({identified})."))}
+                {(hints>0).then(||format!(" Expand an episode to check possible AniDB matches ({hints})."))}
+            </p>}
+        })}
         <div class="toolbar episodes">
             <h2>"Episodes"</h2>
             <div class="filters" role="group" aria-label="Episode type">
@@ -740,8 +828,8 @@ fn EpisodeList(items: Vec<Episode>, plex: bool) -> impl IntoView {
                                 aria-pressed=move || (filter.get() == kind).to_string()
                                 on:click=move |_| filter.set(kind)
                             >
-                                {kind.map(|k| view! { <i class=k.label() /> })}
-                                {kind.map_or("All", EpisodeType::label)}
+                                {if let Kind(k) = kind { Some(view! { <i class=k.label() /> }) } else { None }}
+                                {match kind { All => "All", Collection => "Collection", Kind(k) => k.label() }}
                                 <span>{count}</span>
                             </button>
                         }
@@ -756,7 +844,7 @@ fn EpisodeList(items: Vec<Episode>, plex: bool) -> impl IntoView {
                     .with_value(|all| {
                         let rows = all
                             .iter()
-                            .filter(|e| selected.is_none_or(|k| e.kind.group() == k))
+                            .filter(|e| selected.includes(e))
                             .map(|ep| view! { <EpisodeRow ep=ep.clone() plex=plex /> })
                             .collect::<Vec<_>>();
                         if rows.is_empty() {

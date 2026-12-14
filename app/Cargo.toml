@@ -16,10 +16,12 @@ chrono.workspace = true
 serde.workspace = true
 
 # SSR-only dependencies
-serde_json = { workspace = true, optional = true }
+subtle = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true, features = ["raw_value"] }
 tokio = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
+sha2 = { version = "0.10", optional = true }
 url = { workspace = true, optional = true }
 scraper = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
@@ -40,9 +42,19 @@ ssr = [
     "dep:entity",
     "dep:serde_json",
     "dep:tokio",
+    "dep:subtle",
     "dep:quick-xml",
     "dep:uuid",
+    "dep:sha2",
     "dep:url",
     "dep:scraper",
     "dep:reqwest",
 ]
+
+[[example]]
+name = "mapping_audit"
+required-features = ["ssr"]
+
+[[example]]
+name = "review_classified"
+required-features = ["ssr"]

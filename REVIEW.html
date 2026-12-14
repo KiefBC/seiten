@@ -1,0 +1,732 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>Seiten — Code Review Dossier</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,300;9..144,400;9..144,600;9..144,700&family=IBM+Plex+Sans:wght@300;400;500;600&family=IBM+Plex+Mono:wght@300;400;500&family=Noto+Serif+JP:wght@600&display=swap" rel="stylesheet">
+<style>
+  /* ============ tokens ============ */
+  :root {
+    --ink:   #0a0d14;
+    --panel: #10141f;
+    --line:  #1e2433;
+    --fog:   #8b93a7;
+    --paper: #e6e9f0;
+    --rose:  #ff2e88;
+    --cyan:  #67e8f9;
+    --mint:  #34d399;
+    --amber: #fbbf24;
+    --red:   #f87171;
+    --viol:  #a78bfa;
+    --disp: 'Fraunces', Georgia, 'Times New Roman', serif;
+    --body: 'IBM Plex Sans', system-ui, -apple-system, sans-serif;
+    --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+    --jp:   'Noto Serif JP', 'Hiragino Mincho ProN', serif;
+  }
+
+  /* ============ base ============ */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    background: var(--ink);
+    color: var(--paper);
+    font-family: var(--body);
+    font-weight: 300;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content:""; position:fixed; inset:0; z-index:50; pointer-events:none; opacity:.035;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+  a { color: inherit; text-decoration: none; }
+  strong { font-weight: 600; color: var(--paper); }
+  em.hl-cyan { color: var(--cyan); font-style: normal; }
+
+  .wrap { position: relative; z-index: 10; max-width: 72rem; margin: 0 auto; padding: 0 1.5rem; }
+  @media (min-width:1024px) { .wrap { padding: 0 2.5rem; } }
+
+  /* ============ watermark ============ */
+  .kanji-mark {
+    position: fixed; right: -2.5rem; top: 1.5rem; z-index: 0;
+    font-family: var(--jp); font-weight: 600; font-size: 16rem; line-height: 1;
+    transform: rotate(6deg);
+    -webkit-text-stroke: 1px rgba(255,46,136,.22); color: transparent;
+    user-select: none; pointer-events: none;
+    display: none;
+  }
+  @media (min-width:1280px) { .kanji-mark { display: block; } }
+
+  /* ============ header ============ */
+  header { padding: 4rem 0 3rem; border-bottom: 1px solid var(--line); }
+  .kicker {
+    font-family: var(--mono); font-size: .75rem; letter-spacing: .3em;
+    text-transform: uppercase; color: var(--fog);
+  }
+  .kicker .val { color: var(--cyan); }
+  h1 {
+    font-family: var(--disp); font-weight: 600; line-height: 1.02;
+    font-size: 3.75rem; margin-top: 1.5rem;
+  }
+  @media (min-width:768px) { h1 { font-size: 4.5rem; } }
+  h1 .dot { color: var(--rose); }
+  h1 .sub {
+    display: block; font-size: 1.5rem; font-weight: 300; color: var(--fog); margin-top: .75rem;
+  }
+  @media (min-width:768px) { h1 .sub { font-size: 1.875rem; } }
+  .lede { margin-top: 1.5rem; max-width: 42rem; color: var(--fog); }
+
+  .stat-grid {
+    margin-top: 2.5rem; display: grid; grid-template-columns: repeat(2, 1fr);
+    gap: 1px; background: var(--line); border: 1px solid var(--line);
+  }
+  @media (min-width:768px) { .stat-grid { grid-template-columns: repeat(6, 1fr); } }
+  .stat { background: var(--panel); padding: 1rem; }
+  .stat .num { font-family: var(--disp); font-size: 1.875rem; font-weight: 400; }
+  .stat .num.red { color: var(--red); }
+  .stat .num.amber { color: var(--amber); }
+  .stat .lbl {
+    font-family: var(--mono); font-size: .65rem; letter-spacing: .12em;
+    text-transform: uppercase; color: var(--fog); margin-top: .25rem;
+  }
+
+  /* ============ layout + toc ============ */
+  .layout { display: block; }
+  @media (min-width:1024px) {
+    .layout { display: grid; grid-template-columns: 180px 1fr; gap: 3rem; }
+  }
+  nav.toc { display: none; }
+  @media (min-width:1024px) { nav.toc { display: block; padding-top: 3.5rem; } }
+  .toc-inner {
+    position: sticky; top: 2.5rem;
+    font-family: var(--mono); font-size: .7rem; letter-spacing: .1em; text-transform: uppercase;
+  }
+  .toc-inner p { color: rgba(139,147,167,.6); padding-bottom: .75rem; }
+  .toc-inner a {
+    display: block; padding: .4rem 0 .4rem .75rem; color: var(--fog);
+    border-left: 1px solid var(--line);
+    transition: color .15s, border-color .15s;
+  }
+  .toc-inner a:hover { color: var(--rose); border-color: var(--rose); }
+
+  main { padding-bottom: 6rem; }
+
+  /* ============ sections ============ */
+  section { padding-top: 3.5rem; }
+  section + section, section.gap-lg { padding-top: 5rem; }
+  .secnum { font-family: var(--mono); color: var(--rose); font-size: .75rem; letter-spacing: .25em; }
+  h2 { font-family: var(--disp); font-weight: 600; font-size: 2.25rem; margin-top: .5rem; }
+  h2 .light { color: var(--fog); font-weight: 300; font-size: 1.5rem; }
+  h3 { font-family: var(--disp); font-weight: 400; font-size: 1.5rem; margin-top: 1rem; }
+  h4 { font-family: var(--disp); font-weight: 400; font-size: 1.125rem; margin-top: .75rem; }
+  .prose { margin-top: 1.5rem; max-width: 46rem; color: rgba(230,233,240,.9); font-size: .95rem; }
+  .prose p + p { margin-top: 1rem; }
+  p.dim, li.dim { color: var(--fog); }
+  .mt-3 { margin-top: .75rem; }
+  .mt-4 { margin-top: 1rem; }
+  .mt-6 { margin-top: 1.5rem; }
+
+  /* ============ chips / refs / code ============ */
+  .chiprow { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+  .chip {
+    font-family: var(--mono); font-size: .65rem; letter-spacing: .12em;
+    padding: .2rem .55rem; border-radius: 2px; text-transform: uppercase;
+  }
+  .chip-crit { background: rgba(248,113,113,.12); color: var(--red);   border: 1px solid rgba(248,113,113,.35); }
+  .chip-high { background: rgba(255,46,136,.10);  color: var(--rose);  border: 1px solid rgba(255,46,136,.35); }
+  .chip-med  { background: rgba(251,191,36,.10);  color: var(--amber); border: 1px solid rgba(251,191,36,.3); }
+  .chip-low  { background: rgba(139,147,167,.10); color: var(--fog);   border: 1px solid rgba(139,147,167,.3); }
+  .chip-good { background: rgba(52,211,153,.10);  color: var(--mint);  border: 1px solid rgba(52,211,153,.3); }
+  .chip-idea { background: rgba(167,139,250,.10); color: var(--viol);  border: 1px solid rgba(167,139,250,.3); }
+  .fileref { font-family: var(--mono); font-size: .7rem; letter-spacing: .05em; color: #5b6478; }
+  .codebit {
+    font-family: var(--mono); font-size: .82em; color: var(--cyan);
+    background: rgba(103,232,249,.07); padding: .1em .35em; border-radius: 2px;
+  }
+
+  /* ============ evidence blocks ============ */
+  .evidence {
+    background: #070a10; border: 1px solid var(--line); border-left: 2px solid var(--rose);
+    font-family: var(--mono); font-size: .78rem; line-height: 1.7;
+    overflow-x: auto; white-space: pre; padding: 1rem 1.25rem; color: #aeb6c8;
+    margin-top: 1.25rem;
+  }
+  .evidence.viol { border-left-color: var(--viol); }
+  .evidence .ok  { color: var(--mint); }
+  .evidence .bad { color: var(--red); }
+  .evidence .dim { color: #5b6478; }
+  .evidence .hl  { color: var(--amber); }
+
+  /* ============ cards ============ */
+  .card {
+    border: 1px solid var(--line); background: var(--panel); margin-top: 1.5rem;
+  }
+  .card.first { margin-top: 2.5rem; }
+  .card-pad { padding: 1.5rem; }
+  @media (min-width:768px) { .card-pad { padding: 2rem; } }
+  .card p.body, .card ul.body { margin-top: .75rem; color: var(--fog); }
+  .card ul.body { list-style: none; }
+  .card ul.body li + li { margin-top: .75rem; }
+  .card.good { border-color: rgba(52,211,153,.25); background: rgba(52,211,153,.05); }
+  .card.good h3 { color: var(--mint); font-size: 1.25rem; }
+  .card.good li { margin-top: .5rem; }
+  .card.idea { border-color: rgba(167,139,250,.3); background: rgba(167,139,250,.05); }
+  .card.idea h3 { color: var(--viol); }
+  .card h3.tight { font-size: 1.25rem; margin-top: .75rem; }
+
+  /* ============ scorecard ============ */
+  .scorecard {
+    margin-top: 2rem; max-width: 46rem;
+    display: grid; grid-template-columns: repeat(2,1fr);
+    gap: 1px; background: var(--line); border: 1px solid var(--line);
+  }
+  @media (min-width:768px) { .scorecard { grid-template-columns: repeat(3,1fr); } }
+  .score { background: var(--panel); padding: 1rem; }
+  .score .lbl {
+    font-family: var(--mono); font-size: .65rem; letter-spacing: .12em;
+    text-transform: uppercase; color: var(--fog);
+  }
+  .score .grade { font-family: var(--disp); font-size: 1.5rem; margin-top: .25rem; }
+  .g-mint { color: var(--mint); } .g-red { color: var(--red); }
+  .g-amber { color: var(--amber); } .g-cyan { color: var(--cyan); }
+
+  /* ============ tables ============ */
+  .tblwrap { margin-top: 2rem; overflow-x: auto; border: 1px solid var(--line); }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); font-size: .875rem; }
+  thead tr { border-bottom: 1px solid var(--line); }
+  th {
+    font-family: var(--mono); font-size: .65rem; letter-spacing: .12em;
+    text-transform: uppercase; color: var(--fog); font-weight: 400;
+    text-align: left; padding: 1rem; vertical-align: top;
+  }
+  td { padding: 1rem; vertical-align: top; color: var(--fog); }
+  tbody tr + tr { border-top: 1px solid var(--line); }
+  td.gid { font-family: var(--mono); color: var(--rose); width: 2rem; }
+  td.eff { font-family: var(--mono); white-space: nowrap; }
+  .md-only { display: none; }
+  @media (min-width:768px) { .md-only { display: table-cell; } }
+
+  /* ============ two-col grid (plex) ============ */
+  .grid2 { margin-top: 1.5rem; display: grid; grid-template-columns: 1fr; gap: 1.5rem; }
+  @media (min-width:768px) { .grid2 { grid-template-columns: 1fr 1fr; } }
+  .grid2 .card { margin-top: 0; }
+  .grid2 p.small { font-size: .875rem; }
+
+  /* ============ footer ============ */
+  .foot {
+    margin-top: 2.5rem; border-top: 1px solid var(--line); padding-top: 1.5rem;
+    display: flex; flex-direction: column; gap: .75rem; justify-content: space-between;
+  }
+  @media (min-width:768px) { .foot { flex-direction: row; align-items: center; } }
+  .foot .meth {
+    font-family: var(--mono); font-size: .65rem; letter-spacing: .12em;
+    text-transform: uppercase; color: rgba(139,147,167,.6);
+  }
+  .foot .seal { font-family: var(--jp); color: rgba(255,46,136,.7); font-size: 1.25rem; }
+
+  /* ============ motion ============ */
+  @keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+  .rise { animation: rise .7s cubic-bezier(.22,1,.36,1) both; }
+  .r1 { animation-delay: .05s } .r2 { animation-delay: .15s }
+  .r3 { animation-delay: .25s } .r4 { animation-delay: .35s }
+</style>
+</head>
+<body>
+
+<!-- watermark -->
+<div class="kanji-mark">正典</div>
+
+<div class="wrap">
+
+  <!-- ============ HEADER ============ -->
+  <header>
+    <p class="kicker rise r1">Code Review Dossier · 2026-07-01 · branch <span class="val">dev</span> @ <span class="val">ab4d373</span></p>
+    <h1 class="rise r2">
+      Seiten<span class="dot">.</span>
+      <span class="sub">The state of the canon, reviewed.</span>
+    </h1>
+    <p class="lede rise r3">
+      A full read of all four crates, plus live verification: the SQLite database was queried, the
+      AnimeFillerList page re-fetched, and the <span class="codebit">rust-fuzzy-search</span> crate source inspected.
+      Findings below are evidence-backed, not vibes.
+    </p>
+    <!-- stat strip -->
+    <div class="stat-grid rise r4">
+      <div class="stat"><p class="num">1,818</p><p class="lbl">lines of rust</p></div>
+      <div class="stat"><p class="num">4</p><p class="lbl">crates</p></div>
+      <div class="stat"><p class="num">98,838</p><p class="lbl">anidb titles</p></div>
+      <div class="stat"><p class="num">1,701</p><p class="lbl">episodes stored</p></div>
+      <div class="stat"><p class="num red">2</p><p class="lbl">confirmed bugs</p></div>
+      <div class="stat"><p class="num amber">64</p><p class="lbl">rows mislabeled</p></div>
+    </div>
+  </header>
+
+  <div class="layout">
+
+    <!-- ============ TOC ============ -->
+    <nav class="toc">
+      <div class="toc-inner">
+        <p>Contents</p>
+        <a href="#verdict">§01 Verdict</a>
+        <a href="#bugs">§02 Confirmed bugs</a>
+        <a href="#overeng">§03 Over-engineering</a>
+        <a href="#gaps">§04 Gaps &amp; risks</a>
+        <a href="#plex">§05 The Plex phase</a>
+        <a href="#wins">§06 Quick wins</a>
+      </div>
+    </nav>
+
+    <main>
+
+      <!-- ============ §01 VERDICT ============ -->
+      <section id="verdict">
+        <p class="secnum">§01</p>
+        <h2>Verdict</h2>
+        <div class="prose">
+          <p>
+            The architecture is genuinely good. The module-per-external-system layout, the cfg-gating discipline,
+            the chunked dump import, and the non-fatal enrichment pipeline are all the right calls — this does not
+            read like a first Leptos project. Your instinct about over-engineering is correct, but it's
+            <em class="hl-cyan">concentrated in one layer</em>: the fuzzy-matching cascade and the data
+            plumbing around it do too much, while the persistence layer does too little (no unique constraints,
+            no transactions, no upsert).
+          </p>
+          <p>
+            The bigger problem is correctness: <span style="color:var(--red)">the core dataset — the one thing this app
+            exists to get right — is currently wrong.</span> Every "Mixed Canon/Filler" episode on AnimeFillerList
+            is being stored as full Canon, and the fuzzy matcher's two fuzzy passes are effectively dead due to
+            case-sensitive trigram comparison. Both are small fixes; both were invisible because failures default
+            to plausible-looking values instead of erroring.
+          </p>
+        </div>
+        <!-- scorecard -->
+        <div class="scorecard">
+          <div class="score"><p class="lbl">Architecture</p><p class="grade g-mint">A−</p></div>
+          <div class="score"><p class="lbl">Correctness</p><p class="grade g-red">C+</p></div>
+          <div class="score"><p class="lbl">Data model</p><p class="grade g-amber">B−</p></div>
+          <div class="score"><p class="lbl">Performance</p><p class="grade g-amber">B−</p></div>
+          <div class="score"><p class="lbl">Robustness</p><p class="grade g-amber">B−</p></div>
+          <div class="score"><p class="lbl">UI / UX</p><p class="grade g-cyan">B</p></div>
+        </div>
+      </section>
+
+      <!-- ============ §02 BUGS ============ -->
+      <section id="bugs">
+        <p class="secnum">§02</p>
+        <h2>Confirmed bugs</h2>
+
+        <!-- BUG 1 -->
+        <article class="card first">
+          <div class="card-pad">
+            <div class="chiprow">
+              <span class="chip chip-crit">Critical · data corruption</span>
+              <span class="fileref">app/src/api/animefillerlist.rs · parse_episodes_from_html</span>
+            </div>
+            <h3>B1 — "Mixed Canon/Filler" episodes are silently stored as Canon</h3>
+            <p class="body">
+              The scraper matches the Type cell against <span class="codebit">"Canon"</span> and
+              <span class="codebit">"Mixed"</span> — but AnimeFillerList's actual labels are
+              <span class="codebit">"Manga Canon"</span> and <span class="codebit">"Mixed Canon/Filler"</span>.
+              Neither matches, so both fall into the catch-all <span class="codebit">_ =&gt; EpisodeType::Canon</span>.
+              "Manga Canon" lands on the right answer <em>by accident</em>; every Mixed episode is mislabeled.
+              The <span class="codebit">Some("Canon")</span> and <span class="codebit">Some("Mixed")</span> arms are dead code.
+            </p>
+            <div class="evidence"><span class="dim"># Live page (fetched today) — Naruto Shippuden type labels:</span>
+   1  Anime Canon
+ 203  Filler
+ 232  Manga Canon
+  <span class="hl">64  Mixed Canon/Filler</span>
+
+<span class="dim"># Your database, same series:</span>
+naruto-shippuden | anime_canon |   1   <span class="ok">✓</span>
+naruto-shippuden | filler      | 203   <span class="ok">✓</span>
+naruto-shippuden | canon       | <span class="bad">296   ✗  (232 Manga Canon + 64 Mixed, merged)</span>
+naruto-shippuden | mixed       |   <span class="bad">0   ✗  should be 64</span></div>
+            <p class="body mt-4">
+              12.8% of Naruto Shippuden is misclassified. For a "watch without filler" tool, Mixed episodes are exactly
+              the ones users need flagged — they're the "skim or check a guide" episodes.
+              <strong>Fix:</strong> match the real labels, and make the fallback loud — log the
+              unknown string (or count them and surface it) instead of defaulting to Canon. A silent default here
+              converts future site wording changes into silent data corruption.
+            </p>
+          </div>
+        </article>
+
+        <!-- BUG 2 -->
+        <article class="card">
+          <div class="card-pad">
+            <div class="chiprow">
+              <span class="chip chip-high">High · feature is inert</span>
+              <span class="fileref">app/src/api/anidb/fuzzy.rs · fuzzy_match_title</span>
+            </div>
+            <h3>B2 — Fuzzy passes 2 &amp; 3 are case-sensitive and effectively dead</h3>
+            <p class="body">
+              <span class="codebit">normalize_title()</span> lowercases the <em>query</em>, but the candidate titles
+              are passed to the matcher <em>raw</em>. I read the <span class="codebit">rust-fuzzy-search</span> source:
+              <span class="codebit">fuzzy_compare</span> does plain trigram set overlap with
+              <strong>no case folding</strong>. Every trigram containing a capital letter fails to match
+              its lowercase counterpart.
+            </p>
+            <div class="evidence"><span class="dim"># A title that matches the query EXACTLY except for two capitals:</span>
+query      "naruto shippuden"   (normalized, 17 trigram slots)
+candidate  "Naruto Shippuden"   (raw dump title)
+
+trigrams containing 'N' → 3 misses; containing 'S' → 3 misses
+score = 11 / 17 ≈ <span class="bad">0.65  &lt;  0.75 threshold  →  REJECTED</span></div>
+            <p class="body mt-4">
+              An <em>identical-but-for-case</em> title can't pass the threshold, so anything genuinely fuzzy
+              (Shippuden vs Shippuuden) has no chance. All three series in your database matched via
+              <strong>pass 1's SQL exact match</strong> — the fuzzy passes have likely never
+              produced a hit. <strong>Fix:</strong> normalize titles once at dump-import time
+              (store a <span class="codebit">title_normalized</span> column), then compare normalized-to-normalized.
+              That also gives pass 1 an indexable column (see G2).
+            </p>
+          </div>
+        </article>
+
+        <!-- BUG 3 -->
+        <article class="card">
+          <div class="card-pad">
+            <div class="chiprow">
+              <span class="chip chip-high">High · staleness by design</span>
+              <span class="fileref">app/src/api/animefillerlist.rs · find_or_create_series / create_episodes</span>
+            </div>
+            <h3>B3 — Re-scraping can never update anything</h3>
+            <p class="body">
+              <span class="codebit">find_or_create_series</span> returns the existing row untouched (no refresh of
+              <span class="codebit">anidb_id</span> or <span class="codebit">last_fetched</span>), and
+              <span class="codebit">create_episodes</span> skips any existing <span class="codebit">(show_id, episode_num)</span>.
+              But AnimeFillerList <em>reclassifies</em> episodes over time — Mixed becomes Canon as the manga is adapted,
+              ongoing shows get corrections. Those changes will never propagate.
+            </p>
+            <p class="body">
+              This compounds with B1: <strong>after you fix the parser, re-scraping will not repair
+              the 64 wrong rows</strong> — insert-or-skip means bad data is immortal.
+              <strong>Fix:</strong> add a real <span class="codebit">UNIQUE(show_id, episode_num)</span>
+              index and switch to an upsert (<span class="codebit">on_conflict().update_columns([EpisodeType, Title])</span>).
+              Less code than the current HashSet dance, race-safe, and re-scrape becomes the refresh mechanism it
+              should be.
+            </p>
+          </div>
+        </article>
+
+        <!-- BUG 4/5 minor -->
+        <article class="card">
+          <div class="card-pad">
+            <div class="chiprow">
+              <span class="chip chip-low">Low · two smaller ones</span>
+            </div>
+            <h3>B4 / B5 — Discarded airdates &amp; ambiguous title lookback</h3>
+            <ul class="body">
+              <li>
+                <strong>B4.</strong> The AFL <span class="codebit">Date</span> column is parsed
+                (with a 1970-01-01 fallback) into <span class="codebit">eng_release</span>… and then
+                <span class="codebit">store_series</span> writes <span class="codebit">airdate: Set(None)</span>.
+                You scrape a real airdate on every episode and throw it away, then hope AniDB enrichment refills it.
+                <span class="fileref">animefillerlist.rs · store_series</span>
+              </li>
+              <li>
+                <strong>B5.</strong> <span class="codebit">fuzzy_match_title</span> maps the winning
+                string back to its entry via <span class="codebit">.find(|t| t.title == title_str)</span> — first match wins.
+                Different anime share synonym titles in the dump, so the boost (and potentially the
+                <span class="codebit">anime_id</span>) can come from the wrong show. Carry the index through instead of
+                re-finding by string. <span class="fileref">fuzzy.rs · fuzzy_match_title</span>
+              </li>
+            </ul>
+          </div>
+        </article>
+      </section>
+
+      <!-- ============ §03 OVER-ENGINEERING ============ -->
+      <section id="overeng">
+        <p class="secnum">§03</p>
+        <h2>Over-engineering audit</h2>
+        <p class="prose dim">
+          You asked where it's over-built. The honest answer: the ceremony lives in the matching layer and the
+          data-shuffling around it. Ranked by how much you'd gain from deleting things.
+        </p>
+
+        <div class="card first">
+          <div class="card-pad">
+            <div class="chiprow">
+              <span class="chip chip-med">O1</span><span class="fileref">fuzzy.rs · smart_fuzzy_match / anidb.rs · get_*_titles</span>
+            </div>
+            <h3 class="tight">The 3-pass cascade loads ~99k rows into RAM on every scrape — and pass 3 can't work</h3>
+            <p class="body">
+              Pass 2 hydrates roughly half the table into SeaORM models per request; pass 3 hydrates <em>all</em> 98,838.
+              But pass 3 fuzzy-compares a lowercase Latin query against Japanese/kanji/other-script titles using trigrams —
+              that comparison structurally cannot reach 0.75. It's a fallback that can't fire (doubly so with B2), bought at the price of a
+              full-table hydration. The cascade is performance-shaped complexity that misses the actual cost: reloading
+              a dataset <em>that changes once per day</em> on every request.
+            </p>
+            <p class="body">
+              <strong>Simplify:</strong> build one in-memory index (normalized en/x-jat titles) at
+              startup right after dump sync, share it via <span class="codebit">AppState</span>, refresh it when the dump refreshes.
+              Two passes: exact hash-map hit, then fuzzy over the index. Faster, simpler, and ~80 lines shorter.
+            </p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-pad">
+            <div class="chiprow">
+              <span class="chip chip-med">O2</span><span class="fileref">animefillerlist.rs · create_episodes</span>
+            </div>
+            <h3 class="tight">App-code re-implementation of a missing DB constraint</h3>
+            <p class="body">
+              <span class="codebit">create_episodes</span> fetches <em>every existing episode of the show</em>, builds a
+              <span class="codebit">HashSet&lt;(Uuid, i32)&gt;</span>, and filters in memory — 40 lines doing what
+              <span class="codebit">UNIQUE + ON CONFLICT</span> does in one clause, minus the race-safety, and it's the
+              same design that causes B3. The database wants this job; let it have it.
+            </p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-pad">
+            <div class="chiprow">
+              <span class="chip chip-med">O3</span><span class="fileref">entity/src/anidb_title.rs</span>
+            </div>
+            <h3 class="tight">UUID text primary keys on a 98k-row lookup table</h3>
+            <p class="body">
+              Every dump row gets a freshly generated UUID stored as 36-char TEXT — a key nothing ever references,
+              regenerated on every daily re-import, bloating the file and the bulk insert. For
+              <span class="codebit">anidb_titles</span>, SQLite's implicit rowid is strictly better. (UUIDs on
+              <span class="codebit">series</span>/<span class="codebit">episodes</span> are fine — those are real,
+              referenced identities.)
+            </p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-pad">
+            <div class="chiprow">
+              <span class="chip chip-low">O4</span><span class="fileref">types.rs</span>
+            </div>
+            <h3 class="tight">12-argument positional constructors &amp; fields that are always None</h3>
+            <p class="body">
+              <span class="codebit">AniDBSeriesData::new</span> takes 12 positional arguments; swap two same-typed
+              <span class="codebit">Option&lt;&amp;str&gt;</span>s and it still compiles. These are plain data carriers —
+              struct literals with named fields are safer and shorter. Meanwhile <span class="codebit">EpisodeData</span>
+              hauls <span class="codebit">jap_release</span>, <span class="codebit">jap_title</span>,
+              <span class="codebit">duration</span>, <span class="codebit">manga_chapters</span> through every scrape,
+              永遠に None — AFL never provides them. Speculative fields cost comprehension on every read; add them when
+              a source exists.
+            </p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-pad">
+            <div class="chiprow">
+              <span class="chip chip-low">O5</span><span class="fileref">animefillerlist.rs / anidb.rs</span>
+            </div>
+            <h3 class="tight">Hidden context + duplicated validation</h3>
+            <p class="body">
+              Some helpers take <span class="codebit">&amp;DatabaseConnection</span> explicitly; others grab
+              <span class="codebit">expect_context::&lt;AppState&gt;()</span> mid-function
+              (<span class="codebit">fetch_page</span>, <span class="codebit">store_series</span>,
+              <span class="codebit">enrich_series_with_anidb</span>). The empty-URL check runs twice
+              (<span class="codebit">scrape_series</span> then <span class="codebit">fetch_page</span>).
+              Pick one rule: <em>context is resolved only in the server function; everything below takes explicit params.</em>
+              It's also what makes these functions unit-testable.
+            </p>
+          </div>
+        </div>
+
+        <!-- fairness strip -->
+        <div class="card good">
+          <div class="card-pad">
+            <div class="chiprow">
+              <span class="chip chip-good">Not over-engineered</span>
+            </div>
+            <h3>Things that look heavy but are right</h3>
+            <ul class="body">
+              <li><strong>The 4-crate workspace</strong> — this is the standard cargo-leptos shape; collapsing it fights the toolchain.</li>
+              <li><strong>The dump sync</strong> — 24h guard (AniDB bans aggressive fetchers), chunked inserts under the bind-param limit, meta tracking. Textbook.</li>
+              <li><strong>Module-per-external-system</strong> — <span class="codebit">api/plex.rs</span> will slot in cleanly. Keep this principle.</li>
+              <li><strong>Non-fatal enrichment</strong> — saving base data before best-effort enrichment is the correct failure order.</li>
+              <li><strong>Transfer objects vs entities</strong> — the separation earns its keep once Plex enters (same scrape data, multiple consumers).</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ §04 GAPS ============ -->
+      <section id="gaps">
+        <p class="secnum">§04</p>
+        <h2>Gaps &amp; risks</h2>
+        <p class="prose dim">The mirror image of §03 — places that are under-built for where the roadmap is going.</p>
+
+        <div class="tblwrap">
+          <table>
+            <thead>
+              <tr>
+                <th style="width:4rem">#</th>
+                <th>Gap</th>
+                <th class="md-only">Why it matters</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="gid">G1</td>
+                <td><strong>No transactions.</strong> Series insert, episode bulk-insert, and 500 sequential per-row enrichment UPDATEs each run as separate statements.</td>
+                <td class="md-only">A failure mid-pipeline leaves half-written series. Wrapping enrichment in one transaction also turns 500 fsyncs into 1 — the single biggest speed win available.</td>
+              </tr>
+              <tr>
+                <td class="gid">G2</td>
+                <td><strong>Exact-match pass scans 99k rows.</strong> <span class="codebit">LOWER(title) = ?</span> can't use an index.</td>
+                <td class="md-only">A <span class="codebit">title_normalized</span> column (written at import) + index makes pass 1 O(log n) and fixes B2 with the same change.</td>
+              </tr>
+              <tr>
+                <td class="gid">G3</td>
+                <td><strong>Title reconstructed from slug.</strong> <span class="codebit">"code-geass-lelouch-rebellion"</span> → <span class="codebit">"CODE GEASS LELOUCH REBELLION"</span>, while the real title sits in the page's <span class="codebit">&lt;h1&gt;</span> you already downloaded.</td>
+                <td class="md-only">Punctuation and casing loss directly weakens fuzzy matching — the slug strips exactly the characters the matcher needs.</td>
+              </tr>
+              <tr>
+                <td class="gid">G4</td>
+                <td><strong>Episode matching assumes AFL numbering == AniDB numbering.</strong> True for Naruto/One Piece (one continuous AniDB entry); false for per-season franchises (Attack on Titan: AFL counts 1–89 absolute, the matched AniDB entry is Season 1 with 25).</td>
+                <td class="md-only">Episodes 26+ silently "unmatched", series metadata claims 25 episodes. This is the same numbering problem Plex will pose — see §05.</td>
+              </tr>
+              <tr>
+                <td class="gid">G5</td>
+                <td><strong>Dump refresh only happens at boot,</strong> and boot blocks on the download.</td>
+                <td class="md-only">A self-hosted always-on server never refreshes. A daily <span class="codebit">tokio</span> interval task + serve-first-sync-later fixes both.</td>
+              </tr>
+              <tr>
+                <td class="gid">G6</td>
+                <td><strong>Any URL is fetched server-side.</strong> <span class="codebit">parse_url</span> accepts any host; last path segment becomes a series slug.</td>
+                <td class="md-only">Low stakes self-hosted, but one host check (<span class="codebit">animefillerlist.com</span>) prevents junk rows and server-side fetches of arbitrary URLs.</td>
+              </tr>
+              <tr>
+                <td class="gid">G7</td>
+                <td><strong>UI leftovers &amp; drift.</strong> Hydration-test card ships in prod; scrape uses hand-rolled <span class="codebit">RwSignal + spawn_local</span> instead of a Leptos <span class="codebit">Action</span>; shell says <span class="codebit">data-theme="mytheme"</span> while CSS configures <span class="codebit">synthwave</span>; enrichment outcome is log-only.</td>
+                <td class="md-only">All small; the Action refactor matters most since it's the pattern every future mutation (re-scrape, Plex sync) will copy. Your own <span class="codebit">docs/LEPTOS_SSR_GUIDE.md</span> already prescribes it.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ============ §05 PLEX ============ -->
+      <section id="plex">
+        <p class="secnum">§05</p>
+        <h2>The Plex phase <span class="light">— design before code</span></h2>
+
+        <div class="prose dim">
+          <p>
+            The vision — press a button, see your anime libraries, get offered "One Piece (Canon Only)" collections —
+            is achievable with what's already built. But one design decision dominates everything else, and it's worth
+            settling before <span class="codebit">api/plex.rs</span> exists:
+          </p>
+        </div>
+
+        <div class="card idea">
+          <div class="card-pad">
+            <span class="chip chip-idea">The central problem</span>
+            <h3>Three numbering systems, one collection</h3>
+            <p class="body">
+              AnimeFillerList speaks <strong>absolute numbers per franchise</strong> (AoT ep 1–89).
+              AniDB speaks <strong>per-season entries</strong> (AoT = 4+ separate anime ids).
+              Plex libraries usually speak <strong>TVDB season/episode</strong> (S03E07) — unless the user
+              runs the HAMA agent, in which case it's AniDB-shaped. Building a canon collection means translating
+              "absolute 47 is filler" into "S03E10 in <em>this user's</em> library".
+            </p>
+            <p class="body">
+              <strong>Recommendation:</strong> don't derive this yourself — the community
+              <span class="codebit">anime-lists</span> project (the mapping HAMA and Shoko are built on) publishes exactly
+              this bridge: AniDB id → TVDB id, default season, and per-episode offsets. You already store AniDB ids, which
+              makes it a natural third sync — same shape as the titles dump (<span class="codebit">api/animelists.rs</span>,
+              cached table, freshness meta). That single dataset turns the AoT problem (G4) and the Plex mapping problem
+              into one solved lookup.
+            </p>
+          </div>
+        </div>
+
+        <div class="grid2">
+          <div class="card">
+            <div class="card-pad">
+              <span class="chip chip-idea">Client sketch</span>
+              <h4>api/plex.rs — four calls is enough</h4>
+              <div class="evidence viol"><span class="dim">// all requests: X-Plex-Token header</span>
+GET /library/sections            <span class="dim">→ find type="show" libraries</span>
+GET /library/sections/{id}/all   <span class="dim">→ shows (+ Guid: tvdb://81797)</span>
+GET /library/metadata/{k}/allLeaves
+                                 <span class="dim">→ episodes w/ parentIndex,</span>
+                                 <span class="dim">   index, ratingKey</span>
+POST /library/collections        <span class="dim">→ create from ratingKey list</span></div>
+              <p class="body small">
+                Match Plex shows to your series via the <span class="codebit">Guid</span> elements (tvdb/tmdb/imdb — or
+                anidb:// under HAMA), with title-fuzzy as fallback. You get to reuse the matcher — one more reason to fix B2.
+              </p>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-pad">
+              <span class="chip chip-idea">Pipeline shape</span>
+              <h4>Precompute a canon manifest; make sync a diff</h4>
+              <p class="body small">
+                After each scrape, materialize per series: <em>the ordered list of canon episodes with their mapped
+                (season, episode)</em>. Then "Plex sync" is pure set logic: manifest ∩ user's library → ratingKeys →
+                collection. Missing episodes are naturally skipped (your exact requirement), and the "potential collections"
+                preview screen is just this intersection rendered with a coverage percentage —
+                <span class="codebit">"One Piece: 943/1049 canon episodes present"</span>.
+              </p>
+              <p class="body small">
+                Make "what counts as canon" a per-series policy: Manga Canon + Anime Canon by default,
+                <strong>Mixed as a user toggle</strong> — which only works once B1 stores Mixed correctly.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        <p class="prose dim">
+          Sequencing suggestion: <strong>fix correctness (B1–B3) → series-list UI with re-scrape
+          (needs the B3 upsert anyway) → anime-lists sync → Plex read-only preview → collection write.</strong>
+          Each step ships something visible, and nothing needs rework later.
+        </p>
+      </section>
+
+      <!-- ============ §06 QUICK WINS ============ -->
+      <section id="wins">
+        <p class="secnum">§06</p>
+        <h2>Quick wins, prioritized</h2>
+        <div class="tblwrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Do this</th>
+                <th style="width:7rem">Effort</th>
+                <th style="width:10rem">Pays off</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>1. Fix the Type match arms</strong> ("Manga Canon", "Mixed Canon/Filler") + loud fallback for unknown labels <span class="fileref">(B1)</span></td><td class="eff">minutes</td><td><span class="chip chip-crit">correctness</span></td></tr>
+              <tr><td><strong>2. UNIQUE(show_id, episode_num) + upsert</strong>; re-scrape repairs old data <span class="fileref">(B3, O2)</span></td><td class="eff">~1 hr</td><td><span class="chip chip-crit">correctness</span></td></tr>
+              <tr><td><strong>3. Store normalized titles at dump import</strong> + index; compare normalized-to-normalized <span class="fileref">(B2, G2)</span></td><td class="eff">~1 hr</td><td><span class="chip chip-high">matching</span></td></tr>
+              <tr><td><strong>4. Scrape the real title from the page &lt;h1&gt;</strong> instead of de-slugging <span class="fileref">(G3)</span></td><td class="eff">minutes</td><td><span class="chip chip-high">matching</span></td></tr>
+              <tr><td><strong>5. One transaction around enrichment updates</strong> (and the scrape pipeline) <span class="fileref">(G1)</span></td><td class="eff">~30 min</td><td><span class="chip chip-med">speed + safety</span></td></tr>
+              <tr><td><strong>6. Persist the scraped airdate</strong> you already parse <span class="fileref">(B4)</span></td><td class="eff">minutes</td><td><span class="chip chip-med">data</span></td></tr>
+              <tr><td><strong>7. In-memory title index in AppState</strong>; drop pass 3 <span class="fileref">(O1)</span></td><td class="eff">~2 hrs</td><td><span class="chip chip-med">simplicity</span></td></tr>
+              <tr><td><strong>8. Remove hydration-test card, switch scrape to an Action, fix data-theme</strong> <span class="fileref">(G7)</span></td><td class="eff">~30 min</td><td><span class="chip chip-low">polish</span></td></tr>
+              <tr><td><strong>9. Validate the URL host</strong> is animefillerlist.com <span class="fileref">(G6)</span></td><td class="eff">minutes</td><td><span class="chip chip-low">robustness</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="foot">
+          <p class="meth">
+            Methodology: all 1,818 LOC read · db.sqlite queried · animefillerlist.com re-fetched live · rust-fuzzy-search 0.1.1 source inspected
+          </p>
+          <p class="seal">正典 · Seiten Review</p>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</div>
+</body>
+</html>

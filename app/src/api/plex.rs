@@ -449,7 +449,10 @@ impl Plex {
             return Err(INVALID);
         }
         let mut items = self
-            .items(&format!("/library/metadata/{id}/allLeaves"), section)
+            .items(
+                &format!("/library/metadata/{id}/allLeaves?includeGuids=1"),
+                section,
+            )
             .await?;
         for episode in &mut items {
             episode.files = media_files(&episode.media.take());
@@ -484,7 +487,7 @@ impl Plex {
     ) -> Result<String> {
         if keys.is_empty() {
             return Err(Error(
-                "There are no confirmed canon episodes in Plex for this series.",
+                "There are no eligible episodes in Plex for this series.",
             ));
         }
         let expected: HashSet<_> = keys.iter().copied().collect();

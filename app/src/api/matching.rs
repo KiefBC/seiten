@@ -52,6 +52,24 @@ impl Catalog {
             add(&mut self.by_id, id, slug.clone());
         }
         add(&mut self.direct, key, slug.clone());
+        // Directory entries can append a translated title after the edition
+        // year, including nested parentheses. Never alias the bare title.
+        if let Some((prefix, alternate)) = title.split_once(") (") {
+            if let Some((base, year)) = prefix.rsplit_once(" (") {
+                if year.len() == 4
+                    && year.bytes().all(|b| b.is_ascii_digit())
+                    && alternate.ends_with(')')
+                    && !base.is_empty()
+                {
+                    add(
+                        &mut self.direct,
+                        format!("{} {year}", normalize_title(base)),
+                        slug,
+                    );
+                    return;
+                }
+            }
+        }
         // A suffix such as "(Shingeki no Kyojin)" may be an alternate title.
         // Years and format qualifiers distinguish remakes and editions.
         if let Some((base, alt)) = title.strip_suffix(')').and_then(|s| s.rsplit_once(" (")) {
@@ -94,6 +112,8 @@ pub(super) fn guide_episode(row: &episode::Model) -> Episode {
     Episode {
         season: None,
         number: Some(row.episode_num),
+        plex_identified: false,
+        anidb_hint: None,
         absolute: Some(row.episode_num),
         title: row.title.clone().unwrap_or_default(),
         airdate: row.airdate,
@@ -110,14 +130,24 @@ pub(super) fn guide_episode(row: &episode::Model) -> Episode {
 }
 
 #[derive(Default)]
-struct Index {
+pub(super) struct Index {
     dates: HashMap<NaiveDate, Option<i32>>,
     names: HashMap<String, Option<i32>>,
     offsets: HashMap<i32, Option<i32>>,
 }
 
 impl Index {
-    fn anchor(&self, item: &Item) -> std::result::Result<Option<i32>, ()> {
+    pub(super) fn add_episode(&mut self, n: i32, ep: &Episode) {
+        if let Some(date) = ep.airdate {
+            add(&mut self.dates, date, n);
+        }
+        let name = normalize_title(&ep.title);
+        if !name.is_empty() {
+            add(&mut self.names, name, n);
+        }
+    }
+
+    pub(super) fn anchor(&self, item: &Item) -> std::result::Result<Option<i32>, ()> {
         let date = item
             .originally_available_at
             .and_then(|d| self.dates.get(&d).copied().flatten());
@@ -136,18 +166,20 @@ impl Index {
 // Later seasons need an observed anchor. Counting files would shift every
 // classification after a missing episode. Specials are never collection items.
 pub(super) fn classify(items: &[Item], guide: &[Episode]) -> Vec<Episode> {
+    classify_except(items, guide, |_| false)
+}
+
+pub(super) fn classify_except(
+    items: &[Item],
+    guide: &[Episode],
+    skip: impl Fn(i32) -> bool,
+) -> Vec<Episode> {
     let mut index = Index::default();
     let mut by_number = HashMap::new();
     for ep in guide {
         let Some(n) = ep.absolute else { continue };
         by_number.insert(n, ep);
-        if let Some(date) = ep.airdate {
-            add(&mut index.dates, date, n);
-        }
-        let name = normalize_title(&ep.title);
-        if !name.is_empty() {
-            add(&mut index.names, name, n);
-        }
+        index.add_episode(n, ep);
     }
     let mut positions = HashSet::new();
     let mut duplicates = HashSet::new();
@@ -160,7 +192,9 @@ pub(super) fn classify(items: &[Item], guide: &[Episode]) -> Vec<Episode> {
     let anchors: Vec<_> = items
         .iter()
         .map(|item| {
-            if duplicates.contains(&(item.parent_index, item.index)) {
+            if item.parent_index.is_some_and(&skip)
+                || duplicates.contains(&(item.parent_index, item.index))
+            {
                 return Err(());
             }
             let abs = index.anchor(item)?;
@@ -230,6 +264,8 @@ pub(super) fn classify(items: &[Item], guide: &[Episode]) -> Vec<Episode> {
                 season: item.parent_index,
                 files: item.files.clone(),
                 number: item.index,
+                plex_identified: false,
+                anidb_hint: None,
                 absolute: source.and_then(|ep| ep.absolute),
                 title: if item.title.is_empty() {
                     source.map(|ep| ep.title.clone()).unwrap_or_default()
@@ -252,6 +288,28 @@ pub(super) fn classify(items: &[Item], guide: &[Episode]) -> Vec<Episode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edition_year_precedes_a_nested_alternate_title() {
+        let mut c = Catalog::default();
+        c.add_guide("Rurouni Kenshin", "original".into());
+        c.add_guide(
+            "Rurouni Kenshin (2023) (Rurouni Kenshin: Meiji Kenkaku Romantan (2023))",
+            "remake".into(),
+        );
+        assert_eq!(
+            c.resolve("Rurouni Kenshin", Some(2023)).as_deref(),
+            Some("remake")
+        );
+        assert_eq!(
+            c.resolve("Rurouni Kenshin", Some(1996)).as_deref(),
+            Some("original")
+        );
+        c.add_guide("Rurouni Kenshin (2023) (Other Title)", "alternative".into());
+        assert!(c.resolve("Rurouni Kenshin", Some(2023)).is_none());
+        c.add_guide("Example (2023) Part 2", "part".into());
+        assert!(c.resolve("Example", Some(2023)).is_none());
+    }
 
     #[test]
     fn preserves_qualifiers_and_rejects_collisions() {
@@ -310,11 +368,64 @@ mod tests {
     }
 
     #[test]
+    fn later_season_numbering_depends_on_an_anchor_across_every_gap_pattern() {
+        use EpisodeType::*;
+        let guide: Vec<_> = (1..=8)
+            .map(|n| Episode {
+                number: Some(32 + n),
+                plex_identified: false,
+                anidb_hint: None,
+                absolute: Some(32 + n),
+                title: format!("Story {n}"),
+                kind: if n % 2 == 0 { Canon } else { Filler },
+                season: None,
+                airdate: None,
+                minutes: None,
+                files: vec![],
+            })
+            .collect();
+
+        // Only E04 has a known title. Remove every possible subset of files,
+        // including the anchor, and check both Plex listing orders.
+        for mask in 1..256 {
+            let mut items: Vec<_> = (1..=8)
+                .filter(|n| mask & (1 << (n - 1)) != 0)
+                .map(|n| Item {
+                    parent_index: Some(2),
+                    index: Some(n),
+                    title: if n == 4 {
+                        "Story 4".into()
+                    } else {
+                        String::new()
+                    },
+                    ..Default::default()
+                })
+                .collect();
+            for _ in 0..2 {
+                let result = classify(&items, &guide);
+                assert_eq!(result.len(), items.len());
+                for (item, ep) in items.iter().zip(result) {
+                    let n = item.index.unwrap();
+                    let expected = if mask & (1 << 3) == 0 {
+                        (None, Unknown)
+                    } else {
+                        (Some(32 + n), if n % 2 == 0 { Canon } else { Filler })
+                    };
+                    assert_eq!((ep.absolute, ep.kind), expected, "mask={mask:08b}, E{n}");
+                }
+                items.reverse();
+            }
+        }
+    }
+
+    #[test]
     fn gaps_specials_duplicate_dates_and_missing_seasons() {
         let guide: Vec<_> = (1..=6)
             .map(|n| Episode {
                 season: None,
                 number: Some(n),
+                plex_identified: false,
+                anidb_hint: None,
                 absolute: Some(n),
                 title: format!("Story {n}"),
                 kind: if n == 3 || n == 5 {
@@ -357,6 +468,8 @@ mod tests {
                 title: format!("Chapter {n}"),
                 season: None,
                 number: Some(n),
+                plex_identified: false,
+                anidb_hint: None,
                 absolute: Some(n),
                 airdate: NaiveDate::from_ymd_opt(2022, 1, n as u32),
                 minutes: None,
@@ -388,6 +501,8 @@ mod tests {
                 title: format!("Story {n}"),
                 season: None,
                 number: Some(n),
+                plex_identified: false,
+                anidb_hint: None,
                 absolute: Some(n),
                 airdate: NaiveDate::from_ymd_opt(2010, 7, if n == 168 { 15 } else { 22 }),
                 minutes: None,

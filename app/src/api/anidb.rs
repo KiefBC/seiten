@@ -194,6 +194,7 @@ pub(super) async fn enrich(state: &AppState, show: &series::Model) -> Result<(),
         }));
         row.update(&tx).await?;
     }
+    super::identity::sync_guide(&tx, show, HashMap::new()).await?;
     tx.commit().await?;
     Ok(())
 }

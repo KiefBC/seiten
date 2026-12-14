@@ -1,314 +1,1085 @@
-import { test, expect } from "@playwright/test";
+import { test as base, type Locator, expect } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, rmdirSync } from "node:fs";
+import { mkdtempSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { type AddressInfo, createServer as createSocket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-test("sync, classify, reload and create canon-only Plex collections", async ({ page }) => {
-  test.setTimeout(60_000);
-  const dir = mkdtempSync(join(tmpdir(), "seiten-test-"));
-  const db = join(dir, "test.sqlite");
-  const token = "test-token-must-stay-on-server";
-  const writes: URL[] = [];
-  const collections = new Map<string, { title: string; keys: string[] }>();
-  const extraEpisodes: number[][] = [];
-  let section = 2;
-  let dropBatch = false;
-  let fail = false;
-  const plex = createServer((req, res) => {
-    const url = new URL(req.url!, "http://localhost");
-    if (req.headers["x-plex-token"] !== token || url.searchParams.has("X-Plex-Token")) {
-      res.writeHead(401).end();
-      return;
-    }
-    function send(data: object) {
-      res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ MediaContainer: data }));
-    }
-    function paged(items: object[]) {
-      const offset = Number(req.headers["x-plex-container-start"]);
-      const page = items.slice(offset, offset + 100);
-      return send({librarySectionID: section, size: page.length, totalSize: items.length, offset, Metadata: page});
-    }
-    const uriKeys = () => url.searchParams.get("uri")!.split("/").pop()!.split(",");
-    const members = url.pathname.match(/^\/library\/collections\/(\d+)\/items$/);
-    if (members) {
-      const collection = collections.get(members[1]);
-      if (!collection) return res.writeHead(404).end();
-      if (req.method === "PUT") {
-        writes.push(url);
-        if (!dropBatch) collection.keys.push(...uriKeys());
-        return res.writeHead(200).end();
-      }
-      // Plex can sort the collection differently and cap the page size.
-      return paged([...collection.keys].reverse().map(ratingKey => ({ratingKey})));
-    }
-    switch (url.pathname) {
-      case "/":
-        return send({ machineIdentifier: "machine1", Directory: [{ key: "library", title: "Library" }] });
-      case "/library/sections":
-        return send({ Directory: [
-          { key: "1", type: "movie", title: "Movies" },
-          { key: "2", type: "show", title: "Animation" },
-        ] });
-      case "/library/sections/2/all": {
-        if (fail) return res.writeHead(503).end();
-        const offset = Number(req.headers["x-plex-container-start"]);
-        return send({ size: 1, totalSize: 2, offset, Metadata: [
-          offset === 0 ? { ratingKey: "11", title: "Naruto", year: 2002, Genre: [{tag:"Action"},{tag:"Slice of Life"},{tag:"Adventure"}], thumb: "/library/metadata/11/thumb/700" }
-            : { ratingKey: "12", title: "Unlisted Show", Genre: [{tag:"Slice of Life"},{tag:"Action"}], Country: [{tag:"Japan"}], thumb: "/library/collections" },
-        ] });
-      }
-      case "/library/metadata/11/thumb/700":
-        res.writeHead(200, {"content-type": "image/png"});
-        res.end(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
+type Site = {
+  host: string;
+  db: string;
+  mockUrl: string;
+  button: (name: string | RegExp) => Locator;
+  nav: (name: string) => Locator;
+  sync: () => Promise<void>;
+  mock: ReturnType<typeof mockState>;
+};
+
+function mockState() {
+  return {
+    series: {title:"Naruto", year:2002},
+    metadata: new Map<number, {title?:string; originallyAvailableAt:string}>(),
+    machine: "machine1", section: 2, fail: false, omitKey: "",
+    pageFault: null as "changed total" | "duplicate key" | null,
+    holdEpisodes: false, episodeIds: false,
+    releaseEpisodes: undefined as (() => void) | undefined,
+    scans: 0, aniListAttempts: 0, missing: -1,
+    writes: [] as URL[],
+    collections: new Map<string, { title: string; keys: string[] }>(),
+    extraEpisodes: [] as number[][],
+  };
+}
+
+const token = "test-token-must-stay-on-server";
+const webhookToken = "mock-tautulli-secret";
+
+const test = base.extend<{site: Site; mappingCache: boolean}>({
+  mappingCache: [false, {option:true}],
+  site: async ({page, mappingCache}, use) => {
+    const mock = mockState();
+    const {writes, collections, extraEpisodes} = mock;
+    const dir = mkdtempSync(join(tmpdir(), "seiten-test-"));
+    const db = join(dir, "test.sqlite");
+    const plex = createServer((req, res) => {
+      const url = new URL(req.url!, "http://localhost");
+      if (req.headers["x-plex-token"] !== token || url.searchParams.has("X-Plex-Token")) {
+        res.writeHead(401).end();
         return;
-      case "/library/metadata/11/allLeaves":
-      case "/library/metadata/12/allLeaves":
-        return paged([
-          [5, 2, 1], [2, 1, 2], [3, 1, 3], [4, 1, 4], [1, 1, 1], [0, 0, 1],
-          ...extraEpisodes,
-        ].map(([absolute, parentIndex, index]) => ({
-          ratingKey: String(100 + absolute), parentIndex, index,
-          title: absolute ? "Episode " + absolute : "Special",
-          ...(absolute === 1 && {Media: [{
-            videoResolution: "1080", width: 1920, height: 1080, videoCodec:"h264",
-            audioCodec:"aac", audioChannels:2, bitrate:4210, container:"mkv",
-            Part:[{file:"/private/path/episode.mkv", size:536870912, Stream:[
-              {streamType:2, language:"Japanese", codec:"aac", channels:2},
-              {streamType:3, language:"English", codec:"srt"},
-            ]}],
-          }]}),
-        })));
-      case "/library/sections/2/collections":
-        return send({ librarySectionID: "2", size: collections.size,
-          Metadata: Array.from(collections, ([ratingKey, {title}]) =>
-            ({ ratingKey, title, type: "collection", subtype: "episode", smart: false })) });
-      case "/library/collections": {
-        if (req.method !== "POST") return res.writeHead(405).end();
-        writes.push(url);
-        const title = url.searchParams.get("title")!;
-        const ratingKey = String(50 + collections.size);
-        collections.set(ratingKey, {title, keys: uriKeys()});
-        return send({ Metadata: [{ratingKey, title, type: "collection", subtype: "episode"}] });
       }
-      default:
-        res.writeHead(404).end();
+      function send(data: object) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ MediaContainer: data }));
+      }
+      function paged(items: {ratingKey: string}[]) {
+        const offset = Number(req.headers["x-plex-container-start"]);
+        const page = items.slice(offset, offset + 100);
+        let totalSize = items.length;
+        if (url.pathname === "/library/metadata/12/allLeaves") {
+          // Both pages are individually valid. Only comparing them reveals the error.
+          if (mock.pageFault === "changed total" && offset === 0) totalSize++;
+          if (mock.pageFault === "duplicate key" && offset > 0) {
+            page[0] = {...page[0], ratingKey: items[0].ratingKey};
+          }
+        }
+        const reply = () => send({librarySectionID: mock.section, size: page.length, totalSize, offset, Metadata: page});
+        if (mock.holdEpisodes && url.pathname === "/library/metadata/11/allLeaves") {
+          mock.holdEpisodes = false;
+          mock.releaseEpisodes = reply;
+          return;
+        }
+        return reply();
+      }
+      const uriKeys = () => url.searchParams.get("uri")!.split("/").pop()!.split(",");
+      const members = url.pathname.match(/^\/library\/collections\/(\d+)\/items$/);
+      if (members) {
+        const collection = collections.get(members[1]);
+        if (!collection) return res.writeHead(404).end();
+        if (req.method === "PUT") {
+          writes.push(url);
+          collection.keys.push(...uriKeys().filter(key => key !== mock.omitKey));
+          return res.writeHead(200).end();
+        }
+        // Plex can sort the collection differently and cap the page size.
+        return paged([...collection.keys].reverse().map(ratingKey => ({ratingKey})));
+      }
+      switch (url.pathname) {
+        case "/":
+          return send({ machineIdentifier: mock.machine, Directory: [{ key: "library", title: "Library" }] });
+        case "/library/sections":
+          mock.scans++;
+          return send({ Directory: [
+            { key: "1", type: "movie", title: "Movies" },
+            { key: "2", type: "show", title: "Animation" },
+          ] });
+        case "/library/sections/2/all": {
+          if (mock.fail) return res.writeHead(503).end();
+          const offset = Number(req.headers["x-plex-container-start"]);
+          return send({ size: 1, totalSize: 2, offset, Metadata: [
+            offset === 0 ? { ratingKey: "11", ...mock.series, Genre: [{tag:"Action"},{tag:"Slice of Life"},{tag:"Adventure"}], thumb: "/library/metadata/11/thumb/700" }
+              : { ratingKey: "12", title: "Unlisted Show", Genre: [{tag:"Slice of Life"},{tag:"Action"}], Country: [{tag:"Japan"}], thumb: "/library/collections" },
+          ] });
+        }
+        case "/library/metadata/11/thumb/700":
+          res.writeHead(200, {"content-type": "image/png"});
+          res.end(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
+          return;
+        case "/library/metadata/11/allLeaves":
+        case "/library/metadata/12/allLeaves":
+          return paged([
+            [5, 2, 1], [2, 1, 2], [3, 1, 3], [4, 1, 4], [1, 1, 1], [0, 0, 1],
+            ...extraEpisodes,
+          ].filter(([absolute]) => absolute !== mock.missing).map(([absolute, parentIndex, index]) => ({
+            ratingKey: String(100 + absolute), parentIndex, index,
+            title: absolute ? "Episode " + absolute : "Special",
+            ...mock.metadata.get(absolute),
+            ...(mock.episodeIds && url.pathname==="/library/metadata/12/allLeaves" &&
+               url.searchParams.get("includeGuids")==="1" && {
+                 originallyAvailableAt:"2024-02-12",
+                 Guid:[{id:"tvdb://"+(3000+absolute)},{id:"tmdb://"+(4000+absolute)}],
+               }),
+            ...(absolute === 1 && {Media: [{
+              videoResolution: "1080", width: 1920, height: 1080, videoCodec:"h264",
+              audioCodec:"aac", audioChannels:2, bitrate:4210, container:"mkv",
+              Part:[{file:"/private/path/episode.mkv", size:536870912, Stream:[
+                {streamType:2, language:"Japanese", codec:"aac", channels:2},
+                {streamType:3, language:"English", codec:"srt"},
+              ]}],
+            }]}),
+          })));
+        case "/library/sections/2/collections":
+          return send({ librarySectionID: "2", size: collections.size,
+            Metadata: Array.from(collections, ([ratingKey, {title}]) =>
+              ({ ratingKey, title, type: "collection", subtype: "episode", smart: false })) });
+        case "/library/collections": {
+          if (req.method !== "POST") return res.writeHead(405).end();
+          writes.push(url);
+          const title = url.searchParams.get("title")!;
+          const ratingKey = String(50 + collections.size);
+          collections.set(ratingKey, {title, keys: uriKeys()});
+          return send({ Metadata: [{ratingKey, title, type: "collection", subtype: "episode"}] });
+        }
+        default:
+          res.writeHead(404).end();
+      }
+    });
+    // Refuse all outbound HTTPS and count AniList attempts without contacting it.
+    plex.on("connect", (request, socket) => {
+      if (request.url === "graphql.anilist.co:443") mock.aniListAttempts++;
+      socket.destroy();
+    });
+    plex.listen(0, "127.0.0.1");
+    await once(plex, "listening");
+    const mockUrl = "http://127.0.0.1:" + (plex.address() as AddressInfo).port;
+    // Isolate the app from the checkout's .env and disable external downloads.
+    const socket = createSocket();
+    socket.listen(0, "127.0.0.1");
+    await once(socket, "listening");
+    const address = "127.0.0.1:" + (socket.address() as AddressInfo).port;
+    socket.close();
+    await once(socket, "close");
+    const mappings = join(dir, "rules.json");
+    writeFileSync(mappings, JSON.stringify({version: 1, rules: [
+      {provider: "tvdb", entry: "78857", order: "aired", season: 2,
+       start: 1, end: 2, kind: "range", guide: "naruto", target: 5},
+    ]}));
+    const cache = join(dir, "public-mappings-v1.json");
+    if (mappingCache) {
+      writeFileSync(cache, JSON.stringify({
+        generated:"2026-12-13T15:20:06Z", digests:["a","b","c"],
+        series:{132:79076,8550:79076,456:123,8142:247231},
+        spans:{
+          247231:["anilist","anidb"].map(provider=>({provider,entry:provider==="anilist"?10033:8142,
+            season:1,first:1,last:49,target:1,exact:false})),
+          79076:[{provider:"anidb",entry:132,season:1,first:1,last:4,target:1,exact:false},
+                 {provider:"anilist",entry:100,season:1,first:1,last:4,target:1,exact:false},
+                 {provider:"anidb",entry:8550,season:2,first:1,last:5,target:1,exact:false}],
+          123:["anilist","anidb"].map(provider=>({provider,entry:provider==="anilist"?111:456,
+            season:1,first:1,last:4,target:1,exact:false})),
+        },
+      }));
     }
-  });
-  plex.listen(0, "127.0.0.1");
-  await once(plex, "listening");
-  // Isolate the app from the checkout's .env and disable external downloads.
-  const socket = createSocket();
-  socket.listen(0, "127.0.0.1");
-  await once(socket, "listening");
-  const address = "127.0.0.1:" + (socket.address() as AddressInfo).port;
-  socket.close();
-  await once(socket, "close");
-  const app = spawn(resolve("../target/debug/server"), [], {
-    cwd: dir, stdio: ["ignore", "ignore", "inherit"],
-    env: {
-      PATH: process.env.PATH, HOME: dir, LEPTOS_SITE_ADDR: address,
-      LEPTOS_SITE_ROOT: resolve("../target/site"), LEPTOS_OUTPUT_NAME: "seiten",
-      HTTPS_PROXY: "http://127.0.0.1:1", NO_PROXY: "127.0.0.1",
-      DATABASE_URL: "sqlite://" + db + "?mode=rwc",
-      PLEX_URL: "http://127.0.0.1:" + (plex.address() as AddressInfo).port, PLEX_TOKEN: token,
-    },
-  });
-  const errors: string[] = [];
-  page.on("pageerror", e => errors.push(e.message));
-  try {
-    const host = "http://" + address;
-    await expect.poll(async () => {
-      if (app.exitCode !== null) throw new Error("Isolated app exited");
-      return page.request.get(host).then(r => r.ok()).catch(() => false);
-    }).toBe(true);
-    execFileSync("sqlite3", [db, `
-      INSERT INTO series(id,slug,title,last_fetched) VALUES
-        (randomblob(16),'naruto','Naruto',strftime('%Y-%m-%dT%H:%M:%SZ','now'));
-      WITH guide(n,kind) AS (VALUES (1,'canon'),(2,'mixed'),(3,'filler'),(4,'unknown'),(5,'anime_canon'))
-      INSERT INTO episodes(id,show_id,episode_num,episode_type,title)
-      SELECT randomblob(16),series.id,n,kind,'Episode ' || n FROM guide,series;
-    `]);
-    const button = (name: string | RegExp) => page.getByRole("button", { name });
-    const nav = (name:string) => page.getByRole("navigation").getByText(name, {exact:true});
-    // Stub optional discovery responses. Plex still talks to the test server.
-    const picks = Array.from({length:10}, (_,i) => ({
-      id:i+1, title:"Show " + i, image:null, score:84, reason:"Community pick", library_id:null, airing:null,
-    }));
-    await page.route("**/api/get_discovery*", route=>route.fulfill({json:{
-      upcoming:picks.map(pick=>({...pick,library_id:pick.id===1?"11":null,airing:[2, Math.floor(Date.now()/1000)+900]})), recommendations:picks,
-    }}));
-    await page.route("**/api/get_suggestions*", route=>route.fulfill({json:[picks[5]]}));
-    await page.route("**/api/get_show_info*", route=>route.fulfill({json:{
-      links:[["AniList","https://anilist.co/anime/20"]], score:80, image:null,
-      studio:"Studio Pierrot", genres:["Adventure"], description:"A young ninja.",
-    }}));
-    await page.emulateMedia({reducedMotion:"reduce"});
-    await page.goto(host, { waitUntil: "networkidle" });
-    await expect(page.getByRole("heading",{name:"Upcoming episodes"})).toBeVisible();
-    await expect(page.getByRole("region",{name:"Recommended for you"})).toBeVisible();
-    await expect(page.locator(".on-air .no-feed")).toContainText("your library");
-    await expect(page.locator(".on-air .pick")).toHaveCount(0);
-    await expect(button("Play recommendations")).toBeVisible();
-    const rail = page.locator(".for-you .rail");
-    await button("Next recommendations").click();
-    await expect.poll(() => rail.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0);
-    await button("Previous recommendations").click();
-    await expect.poll(() => rail.evaluate(el=>el.scrollLeft)).toBe(0);
-    await button("Play recommendations").click();
-    await button("Pause recommendations").click();
-    await page.emulateMedia({reducedMotion:"no-preference"});
-    await page.setViewportSize({width:375,height:812});
-    await expect(page.locator(".for-you .pick").first()).toContainText("84%");
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
-    await page.setViewportSize({width:1280,height:850});
-    const crossOrigin = await page.request.post(host, {headers:{Origin:"https://example.com"}});
-    expect(crossOrigin.status()).toBe(403);
-    await button("Sync Plex").click();
-    await expect(page.getByRole("status")).toContainText("Synced 2 series");
-    await expect(page.getByRole("status")).toHaveCount(0,{timeout:6500});
-    await expect(page.locator(".on-air .pick")).toHaveCount(1);
-    await expect(page.locator(".on-air .pick")).toHaveAttribute("href","/?series=11");
-    await nav("Library").click();
-    await expect(page.locator(".card")).toHaveCount(2);
-    expect(await page.content()).not.toContain(token);
-    const poster = await page.request.get(host + "/posters/11");
-    expect(poster.status()).toBe(200);
-    expect(poster.headers()["content-type"]).toBe("image/png");
-    expect((await page.request.get(host + "/posters/12")).status()).toBe(404);
-    await page.getByLabel("Browse tags").selectOption("Slice of Life");
-    await expect(page.locator(".tag-results .card")).toHaveCount(2);
-    await nav("Library").click();
-    await page.getByRole("searchbox").fill("naruto");
-    await expect(page.locator(".card")).toHaveCount(1);
-    await page.locator(".card").click();
-    await expect(page.locator("li")).toHaveCount(2);
-    const episodeTitles = page.locator(".episode-row strong");
-    const episodeNumbers = page.locator(".episode-row .number");
-    await expect(episodeTitles).toHaveText(["Episode 5", "Episode 1"]);
-    await expect(episodeNumbers).toHaveText(["S02 E01 (5)", "S01 E01 (1)"]);
-    await expect(page.locator("li").first()).toContainText("Anime canon");
-    await expect(page.locator(".score")).toContainText("80% on AniList");
-    await expect(page.getByRole("link",{name:"AniList",exact:true})).toHaveAttribute("href","https://anilist.co/anime/20");
-    await page.getByRole("link",{name:"Slice of Life",exact:true}).click();
-    await expect(page.getByRole("heading",{name:"Slice of Life"})).toBeVisible();
-    await expect(page.locator(".tag-results .card")).toHaveCount(1);
-    await expect(page.locator(".tag-results .card")).toContainText("Unlisted Show");
-    await expect(page.locator(".tagged-picks .pick")).toContainText("Show 5");
-    await page.setViewportSize({width:375,height:812});
-    await page.reload({waitUntil:"networkidle"});
-    await expect(page.locator(".tag-results .card")).toHaveCount(1);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
-    await page.locator(".tag-context").getByText("Naruto",{exact:true}).click();
-    await page.setViewportSize({width:1280,height:850});
-    const episode = page.locator("button.episode-row").filter({hasText: "Episode 1"});
-    await episode.click();
-    await expect(episode).toHaveAttribute("aria-expanded","true");
-    for(const text of ["episode.mkv","1920 × 1080","Japanese · AAC · 2 ch","English · SRT","512 MiB"]) {
-      await expect(page.locator(".media-files")).toContainText(text);
+    const app = spawn(resolve("../target/debug/server"), [], {
+      cwd: dir, stdio: ["ignore", "ignore", "inherit"],
+      env: {
+        PATH: process.env.PATH, HOME: dir, LEPTOS_SITE_ADDR: address,
+        LEPTOS_SITE_ROOT: resolve("../target/site"), LEPTOS_OUTPUT_NAME: "seiten",
+        HTTPS_PROXY: mockUrl, NO_PROXY: "127.0.0.1",
+        SEITEN_EPISODE_MAPPINGS: mappings,
+        ...(mappingCache && {SEITEN_MAPPING_CACHE:dir}),
+        DATABASE_URL: "sqlite://" + db + "?mode=rwc",
+        RECOMMENDATION_TTL_SECONDS: "1200", TAUTULLI_WEBHOOK_TOKEN: webhookToken,
+        PLEX_URL: mockUrl, PLEX_TOKEN: token,
+      },
+    });
+    const errors: string[] = [];
+    page.on("pageerror", e => errors.push(e.message));
+    try {
+      const host = "http://" + address;
+      await expect.poll(async () => {
+        if (app.exitCode !== null) throw new Error("Isolated app exited");
+        return page.request.get(host).then(r => r.ok()).catch(() => false);
+      }).toBe(true);
+      execFileSync("sqlite3", [db, `
+        INSERT INTO series(id,slug,title,last_fetched) VALUES
+          (randomblob(16),'naruto','Naruto',strftime('%Y-%m-%dT%H:%M:%SZ','now'));
+        WITH guide(n,kind) AS (VALUES (1,'canon'),(2,'mixed'),(3,'filler'),(4,'unknown'),(5,'anime_canon'))
+        INSERT INTO episodes(id,show_id,episode_num,episode_type,title)
+        SELECT randomblob(16),series.id,n,kind,'Episode ' || n FROM guide,series;
+      `]);
+      const button = (name: string | RegExp) => page.getByRole("button", { name });
+      const nav = (name:string) => page.getByRole("navigation").getByText(name, {exact:true});
+      // Stub optional discovery responses. Plex still talks to the test server.
+      const picks = Array.from({length:10}, (_,i) => ({
+        id:i+1, title:"Show " + i, image:null, score:84, reason:"Community pick", library_id:null, airing:null,
+      }));
+      await page.route("**/api/get_discovery*", route=>route.fulfill({json:{
+        upcoming:picks.map(pick=>({...pick,library_id:pick.id===1?"11":null,airing:[2, Math.floor(Date.now()/1000)+900]})), recommendations:picks,
+      }}));
+      await page.route("**/api/get_suggestions*", route=>route.fulfill({json:[picks[5]]}));
+      await page.route("**/api/get_show_info*", route=>route.fulfill({json:{
+        links:[["AniList","https://anilist.co/anime/20"]], score:80, image:null,
+        studio:"Studio Pierrot", genres:["Adventure"], description:"A young ninja.",
+      }}));
+      await page.emulateMedia({reducedMotion:"reduce"});
+      await page.goto(host, { waitUntil: "networkidle" });
+      const sync = async () => {
+        await button("Sync Plex").click();
+        await expect(page.getByRole("status")).toContainText("Synced 2 series");
+      };
+      await use({host, db, mockUrl, button, nav, sync, mock});
+      expect(errors).toEqual([]);
+    } finally {
+      if (app.exitCode === null) {
+        const done = once(app,"exit");
+        app.kill();
+        await done;
+      }
+      plex.close();
+      for (const suffix of ["","-journal","-shm","-wal"]) rmSync(db+suffix, {force:true});
+      rmSync(mappings, {force:true});
+      if (mappingCache) rmSync(cache,{force:true});
+      rmdirSync(dir);
     }
-    expect(await page.content()).not.toContain("/private/path");
-    await episode.click();
-    await expect(page.locator(".media-files")).toHaveCount(0);
-    await page.locator("button.episode-row").filter({hasText: "Episode 5"}).click();
-    await expect(page.locator(".media-files")).toContainText("No file details");
-    for (const [name, count] of [["Mixed",1],["Filler",1],["Unknown",2],["All",6]] as const) {
-      await button(new RegExp("^" + name)).click();
-      await expect(page.locator("li")).toHaveCount(count);
-    }
-    await expect(episodeTitles).toHaveText([
-      "Episode 5", "Episode 4", "Episode 3", "Episode 2", "Episode 1", "Special",
-    ]);
-    await expect(episodeNumbers).toHaveText([
-      "S02 E01 (5)", "S01 E04 (4)", "S01 E03 (3)", "S01 E02 (2)", "S01 E01 (1)", "S00 E01",
-    ]);
-    const createCollection = button("Create Plex collection");
-    section = 3;
-    await createCollection.click();
-    await expect(page.getByRole("status")).toContainText("library has changed");
-    expect(writes).toHaveLength(0);
-    section = 2;
-    await createCollection.click();
-    await expect(page.getByRole("status")).toContainText("Created Plex collection “Naruto · Canon (Seiten)” with 2 episodes");
-    expect(writes[0].pathname).toBe("/library/collections");
-    expect(writes[0].searchParams.get("sectionId")).toBe("2");
-    expect(writes[0].searchParams.get("uri")).toBe("server://machine1/com.plexapp.plugins.library/library/metadata/101,105");
-    expect(writes[0].searchParams.get("type")).toBe("4");
-    expect(writes[0].searchParams.get("smart")).toBe("0");
-    await createCollection.click();
-    await expect(page.getByRole("status")).toContainText("already up to date");
-    expect(writes).toHaveLength(1);
-    await nav("Guides").click();
-    const guide = page.locator(".grid:not(.featured) .card").first();
-    await expect(guide.locator("img")).toHaveAttribute("src","/posters/11");
-    await guide.click();
-    await expect(episodeNumbers).toHaveText(["EP 01", "EP 05"]);
-    await createCollection.click();
-    await expect(page.getByRole("status")).toContainText("already up to date");
-    expect(writes).toHaveLength(1);
-    await page.setViewportSize({ width: 375, height: 812 });
-    await page.reload({waitUntil:"networkidle"});
-    await expect(page.getByRole("status")).toHaveCount(0);
-    await expect(page.locator("li")).toHaveCount(2);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
-    await page.locator("nav").getByText("Library").click();
-    fail = true;
-    await button("Sync Plex").click();
-    await expect(page.getByRole("status")).toContainText("Plex rejected");
-    await expect(page.locator(".card")).toHaveCount(2);
-    await page.locator(".card").filter({hasText:"Unlisted"}).click();
-    await expect(createCollection).toBeDisabled();
-    await page.getByRole("combobox").fill("https://example.com/shows/naruto");
-    await button("Link guide").click();
-    await expect(page.getByRole("status")).toContainText("Enter an AnimeFillerList");
-    await page.getByRole("combobox").fill("naruto");
-    await button("Link guide").click();
-    await expect(page.locator("li")).toHaveCount(2);
-    await expect(createCollection).toBeEnabled();
-    fail = false;
-    await page.locator("nav").getByText("Library").click();
-    // More than one write and read page. Keep the previous collection intact.
-    for (let n = 6; n <= 205; n++) extraEpisodes.push([n, 2, n - 4]);
-    execFileSync("sqlite3", [db, `
-      WITH guide(n) AS (VALUES ${extraEpisodes.map(([n]) => `(${n})`).join(",")})
-      INSERT INTO episodes(id,show_id,episode_num,episode_type,title)
-      SELECT randomblob(16),series.id,n,'canon','Episode ' || n FROM guide,series;
-    `]);
-    await button("Sync Plex").click();
-    await expect(page.getByRole("status")).toContainText("2 matched");
-    await page.locator(".card").filter({hasText: "Naruto"}).click();
-    await createCollection.click();
-    await expect(page.getByRole("status")).toContainText("Created Plex collection “Naruto · Canon (Seiten) 2” with 202 episodes");
-    expect(collections.get("50")!.keys).toEqual(["101", "105"]);
-    expect(collections.get("51")!.keys).toEqual(["101", "105", ...extraEpisodes.map(([n]) => String(100 + n))]);
-    expect(writes.slice(1).map(url => url.pathname)).toEqual([
-      "/library/collections", "/library/collections/51/items", "/library/collections/51/items",
-    ]);
-    await createCollection.click();
-    await expect(page.getByRole("status")).toContainText("already up to date");
-    expect(writes).toHaveLength(4);
-    // A successful HTTP response alone cannot confirm all episodes were added.
-    collections.get("51")!.keys.pop();
-    dropBatch = true;
-    await createCollection.click();
-    await expect(page.getByRole("status")).toContainText("incomplete collection");
-    await page.unroute("**/api/get_discovery*");
-    await nav("Home").click();
-    await expect(page.locator(".no-feed")).toHaveCount(2);
-    await expect(page.locator(".preview").first().locator(".card")).toHaveCount(2);
-    expect(errors).toEqual([]);
-  } finally {
-    if (app.exitCode === null) {
-      const done = once(app,"exit");
-      app.kill();
-      await done;
-    }
-    plex.close();
-    for (const suffix of ["","-journal","-shm","-wal"]) rmSync(db+suffix, {force:true});
-    rmdirSync(dir);
+  },
+});
+
+test.use({ timezoneId: "America/Los_Angeles" });
+
+test("home controls, keyboard navigation and private settings", async ({ page, site }) => {
+  const { button, nav, host, mockUrl, sync } = site;
+  await expect(page.getByRole("heading",{name:"Upcoming episodes"})).toBeVisible();
+  await expect(page.getByRole("region",{name:"Recommended for you"})).toBeVisible();
+  await expect(page.locator(".on-air .no-feed")).toContainText("your library");
+  await expect(page.locator(".on-air .pick")).toHaveCount(0);
+  await expect(button("Play recommendations")).toBeVisible();
+  const rail = page.locator(".for-you .rail");
+  await button("Next recommendations").click();
+  await expect.poll(() => rail.evaluate(el=>el.scrollLeft)).toBeGreaterThan(0);
+  await button("Previous recommendations").click();
+  await expect.poll(() => rail.evaluate(el=>el.scrollLeft)).toBe(0);
+  await button("Play recommendations").click();
+  await button("Pause recommendations").click();
+  const menu = page.getByRole("dialog", {name:"Site menu"});
+  await button("Open menu").press("Enter");
+  await expect(button("Close menu")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(button("Open menu")).toBeFocused();
+  await button("Open menu").click();
+  await menu.getByRole("link", {name:"Settings"}).press("Enter");
+  await expect(page).toHaveURL(host + "/settings");
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole("heading", {name:"Settings"})).toBeVisible();
+  await expect(page.getByText("20 minutes")).toHaveCount(2);
+  await expect(page.getByText("Planned", {exact:true})).toHaveCount(2);
+  await page.reload({waitUntil:"networkidle"});
+  await expect(page.locator("summary")).toHaveText(["PlexConfigured", "TautulliEnabled"]);
+  for (const secret of [token, webhookToken, mockUrl]) {
+    expect(await page.content()).not.toContain(secret);
   }
+  await page.setViewportSize({width:320,height:720});
+  await page.locator("summary").last().press("Enter");
+  await expect(page.getByText("/webhooks/tautulli/recently-added", {exact:true})).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.emulateMedia({reducedMotion:"no-preference"});
+  await button("Open menu").click();
+  await expect(menu.getByRole("link", {name:"Settings"})).toHaveAttribute("aria-current","page");
+  await button("Close menu").click();
+  await expect(menu).toBeHidden();
+  await nav("Home").click();
+  await page.setViewportSize({width:375,height:812});
+  await expect(page.locator(".for-you .pick").first()).toContainText("84%");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await nav("Calendar").click();
+  await expect(page.locator(".calendar-sync")).toContainText("Sync your Plex library");
+  await nav("Home").click();
+  await page.setViewportSize({width:1280,height:850});
+  const crossOrigin = await page.request.post(host, {headers:{Origin:"https://example.com"}});
+  expect(crossOrigin.status()).toBe(403);
+  await sync();
+  await expect(page.getByRole("status")).toHaveCount(0,{timeout:6500});
+  await expect(page.locator(".on-air .pick")).toHaveCount(1);
+  await expect(page.locator(".on-air .pick")).toHaveAttribute("href","/?series=11");
+});
+
+test("calendar groups local broadcasts and handles provider outages", async ({ page, site }) => {
+  const { button, nav, sync } = site;
+  await sync();
+  // A late Monday airing is Tuesday in UTC. Build the fixture in the
+  // browser's timezone so the week also works across daylight saving changes.
+  const dates = await page.evaluate(() => {
+    const now = new Date();
+    const monday = now.getDate() - (now.getDay() + 6) % 7;
+    const local = (day:number, hour:number) => new Date(now.getFullYear(), now.getMonth(), monday + day, hour);
+    const isoDay = (day:number) => local(day, 10).toISOString().slice(0, 10);
+    return {
+      first: local(0, 20).toISOString(), second: local(0, 21).toISOString(),
+      prior: local(-1, 23).toISOString(), sunday: local(6, 10).toISOString(),
+      monday: isoDay(0), next: isoDay(7), premiere: isoDay(10),
+    };
+  });
+  const event = { id: 1, library_id: "11", season: 2, premiere: false, finale: false };
+  const timed = (number:number, at:string) => ({...event, when: {Episode: {number, at}}});
+  await page.route("**/api/get_calendar*", route => {
+    const body = route.request().postData() ?? "";
+    const starts = [
+      {...event, id: 2, library_id: "12", premiere:true, when: {Premiere: dates.premiere}},
+    ];
+    const week = [
+      {...timed(4, dates.second), finale: true}, timed(3, dates.first), timed(2, dates.prior),
+      {...timed(1, dates.sunday), id: 3, season: 3, premiere:true},
+      {...timed(5, dates.first), library_id: "99"},
+    ];
+    return route.fulfill({json: body.includes("Premieres") ? starts : body.includes(dates.monday) ? week : []});
+  });
+  await nav("Calendar").click();
+  await expect(page.locator("nav a.active")).toHaveText("Calendar");
+  const days = page.locator(".dates .day");
+  const monday = page.locator(`.day[data-date="${dates.monday}"]`);
+  await expect(page.locator(".weekdays span")).toHaveCount(7);
+  await expect(page.locator(".day time[aria-current=date]")).toHaveCount(1);
+  expect([28,35,42]).toContain(await days.count());
+  await expect(page.locator(".calendar img")).toHaveCount(0);
+  await expect(monday.locator(".broadcast")).toHaveText(["Naruto S02E03", "Naruto S02E04"]);
+  await expect(monday.locator(".broadcast").first()).toHaveAttribute("title", /8:00 PM/);
+  await expect(monday.locator(".finale.broadcast")).toHaveText("Naruto S02E04");
+  await expect(page.locator(".dates .broadcast.premiere").filter({hasText:"Naruto"})).toHaveText("Naruto S03E01");
+  const colors = await page.locator(".dates .broadcast").evaluateAll(links =>
+    new Set(links.map(link=>getComputedStyle(link).backgroundColor)).size);
+  expect(colors).toBe(3);
+  await expect(page.locator(".season-list time")).toHaveAttribute("datetime", dates.premiere);
+  const month = await page.locator(".calendar h1").innerText();
+  await button("Next month").press("Enter");
+  await expect(page.locator(".calendar h1")).not.toHaveText(month);
+  await button("Previous month").click();
+  await expect(page.locator(".calendar h1")).toHaveText(month);
+  await button("Today").click();
+  await button(/^Week$/).click();
+  await expect(days).toHaveCount(7);
+  await expect(page.locator(".dates .broadcast")).toHaveCount(3);
+  await button("Previous week").click();
+  await expect(page.locator(".calendar-message")).toContainText("No airings scheduled");
+  await button("Today").click();
+  await button("Next week").press("Enter");
+  await expect(days.first()).toHaveAttribute("data-date", dates.next);
+  await expect(days.nth(3).locator(".broadcast")).toHaveText("Unlisted Show S02E01");
+  await expect(days.nth(3).locator(".broadcast")).toHaveAttribute("title", /Time TBA/);
+  await button("Today").click();
+  await page.setViewportSize({width:375,height:812});
+  await page.reload({waitUntil:"networkidle"});
+  // Monday may be in the preceding month, so use a visible day in this month.
+  const target = await monday.locator("button").isEnabled() ? monday : days.nth(6);
+  await target.locator("button").click();
+  await expect(page.locator(".day-agenda .broadcast").first()).toContainText("Naruto");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await expect(page.locator(".status")).toBeInViewport();
+  await page.locator(".day-agenda .broadcast").first().click();
+  await expect(page.locator(".detail h1")).toHaveText("Naruto");
+  await page.unroute("**/api/get_calendar*");
+  await nav("Calendar").click();
+  await expect(page.locator(".calendar-message")).toContainText("temporarily unavailable");
+  await expect(page.locator(".premieres")).toContainText("temporarily unavailable");
+});
+
+test("library tags, episode ordering, filters and file details", async ({ page, site }) => {
+  const { button, nav, host, sync } = site;
+  await sync();
+  await nav("Library").click();
+  await expect(page.locator(".card")).toHaveCount(2);
+  expect(await page.content()).not.toContain(token);
+  const poster = await page.request.get(host + "/posters/11");
+  expect(poster.status()).toBe(200);
+  expect(poster.headers()["content-type"]).toBe("image/png");
+  expect((await page.request.get(host + "/posters/12")).status()).toBe(404);
+  await page.getByLabel("Browse tags").selectOption("Slice of Life");
+  await expect(page.locator(".tag-results .card")).toHaveCount(2);
+  await nav("Library").click();
+  await page.getByRole("searchbox").fill("naruto");
+  await expect(page.locator(".card")).toHaveCount(1);
+  await page.locator(".card").click();
+  await expect(page.locator("li")).toHaveCount(3);
+  await expect(button(/^Collection/)).toHaveAttribute("aria-pressed","true");
+  const episodeTitles = page.locator(".episode-row strong");
+  const episodeNumbers = page.locator(".episode-row .number");
+  await expect(episodeTitles).toHaveText(["Episode 5", "Episode 2", "Episode 1"]);
+  await expect(episodeNumbers).toHaveText(["S02 E01 (5)", "S01 E02 (2)", "S01 E01 (1)"]);
+  await expect(page.locator("li").first()).toContainText("Anime canon");
+  await expect(page.locator(".score")).toContainText("80% on AniList");
+  await expect(page.getByRole("link",{name:"AniList",exact:true})).toHaveAttribute("href","https://anilist.co/anime/20");
+  await page.getByRole("link",{name:"Slice of Life",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Slice of Life"})).toBeVisible();
+  await expect(page.locator(".tag-results .card")).toHaveCount(1);
+  await expect(page.locator(".tag-results .card")).toContainText("Unlisted Show");
+  await expect(page.locator(".tagged-picks .pick")).toContainText("Show 5");
+  await page.setViewportSize({width:375,height:812});
+  await page.reload({waitUntil:"networkidle"});
+  await expect(page.locator(".tag-results .card")).toHaveCount(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await page.locator(".tag-context").getByText("Naruto",{exact:true}).click();
+  await page.setViewportSize({width:1280,height:850});
+  const episode = page.locator("button.episode-row").filter({hasText: "Episode 1"});
+  await episode.click();
+  await expect(episode).toHaveAttribute("aria-expanded","true");
+  for(const text of ["episode.mkv","1920 × 1080","Japanese · AAC · 2 ch","English · SRT","512 MiB"]) {
+    await expect(page.locator(".media-files")).toContainText(text);
+  }
+  expect(await page.content()).not.toContain("/private/path");
+  await episode.click();
+  await expect(page.locator(".media-files")).toHaveCount(0);
+  await page.locator("button.episode-row").filter({hasText: "Episode 5"}).click();
+  await expect(page.locator(".media-files")).toContainText("No file details");
+  for (const [name, count] of [["Canon",2],["Mixed",1],["Filler",1],["Unknown",2],["All",6]] as const) {
+    await button(new RegExp("^" + name)).click();
+    await expect(page.locator("li")).toHaveCount(count);
+  }
+  await expect(episodeTitles).toHaveText([
+    "Episode 5", "Episode 4", "Episode 3", "Episode 2", "Episode 1", "Special",
+  ]);
+  await expect(episodeNumbers).toHaveText([
+    "S02 E01 (5)", "S01 E04 (4)", "S01 E03 (3)", "S01 E02 (2)", "S01 E01 (1)", "S00 E01",
+  ]);
+});
+
+test("collection export rejects a changed server, section or missing episode", async ({ page, site }) => {
+  const { button, nav, mock, sync } = site;
+  await sync();
+  await nav("Library").click();
+  await page.locator(".card").filter({hasText:"Naruto"}).click();
+  const {writes} = mock;
+  const createCollection = button("Create Plex collection");
+  mock.machine = "machine2";
+  await createCollection.click();
+  await expect(page.getByRole("status")).toContainText("server has changed");
+  expect(writes).toHaveLength(0);
+  mock.machine = "machine1";
+  mock.section = 3;
+  await createCollection.click();
+  await expect(page.getByRole("status")).toContainText("library has changed");
+  expect(writes).toHaveLength(0);
+  mock.section = 2;
+  mock.missing = 5;
+  await createCollection.click();
+  await expect(page.getByRole("status")).toContainText("episode list has changed");
+  expect(writes).toHaveLength(0);
+});
+
+test("filtered exports, guide reuse, paginated writes and incomplete membership", async ({ page, site }) => {
+  const { button, nav, mock, sync, db } = site;
+  await sync();
+  await nav("Library").click();
+  await page.locator(".card").filter({hasText:"Naruto"}).click();
+  const {writes, collections, extraEpisodes} = mock;
+  const episodeNumbers = page.locator(".episode-row .number");
+  const createCollection = button("Create Plex collection");
+  await button(/^Filler/).click();
+  await expect(episodeNumbers).toHaveText(["S01 E03 (3)"]);
+  await createCollection.click();
+  await expect(page.getByRole("status")).toContainText("Created Plex collection “Naruto · Canon (Seiten)” with 3 episodes");
+  expect(writes[0].pathname).toBe("/library/collections");
+  expect(writes[0].searchParams.get("sectionId")).toBe("2");
+  expect(writes[0].searchParams.get("uri")).toBe("server://machine1/com.plexapp.plugins.library/library/metadata/101,102,105");
+  expect(writes[0].searchParams.get("type")).toBe("4");
+  expect(writes[0].searchParams.get("smart")).toBe("0");
+  await createCollection.click();
+  await expect(page.getByRole("status")).toContainText("already up to date");
+  expect(writes).toHaveLength(1);
+  await nav("Guides").click();
+  const guide = page.locator(".grid:not(.featured) .card").first();
+  await expect(guide.locator("img")).toHaveAttribute("src","/posters/11");
+  await guide.click();
+  await expect(episodeNumbers).toHaveText(["EP 01", "EP 02", "EP 05"]);
+  await createCollection.click();
+  await expect(page.getByRole("status")).toContainText("already up to date");
+  expect(writes).toHaveLength(1);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.reload({waitUntil:"networkidle"});
+  await expect(page.getByRole("status")).toHaveCount(0);
+  await expect(page.locator("li")).toHaveCount(3);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await page.locator("nav").getByText("Library").click();
+  // More than one write and read page. Keep the previous collection intact.
+  for (let n = 6; n <= 205; n++) extraEpisodes.push([n, 2, n - 4]);
+  execFileSync("sqlite3", [db, `
+    WITH guide(n) AS (VALUES ${extraEpisodes.map(([n]) => `(${n})`).join(",")})
+    INSERT INTO episodes(id,show_id,episode_num,episode_type,title)
+    SELECT randomblob(16),series.id,n,'canon','Episode ' || n FROM guide,series;
+  `]);
+  await button("Sync Plex").click();
+  await expect(page.getByRole("status")).toContainText("1 matched");
+  await page.locator(".card").filter({hasText: "Naruto"}).click();
+  await createCollection.click();
+  await expect(page.getByRole("status")).toContainText("Created Plex collection “Naruto · Canon (Seiten) 2” with 203 episodes");
+  expect(collections.get("50")!.keys).toEqual(["101", "102", "105"]);
+  expect(collections.get("51")!.keys).toEqual(["101", "102", "105", ...extraEpisodes.map(([n]) => String(100 + n))]);
+  expect(writes.slice(1).map(url => url.pathname)).toEqual([
+    "/library/collections", "/library/collections/51/items", "/library/collections/51/items",
+  ]);
+  await createCollection.click();
+  await expect(page.getByRole("status")).toContainText("already up to date");
+  expect(writes).toHaveLength(4);
+  // A successful HTTP response alone cannot confirm all episodes were added.
+  const edited = collections.get("51")!.keys;
+  edited[0] = "103"; // Same count, different key on the final reversed read page.
+  const saved = [...edited];
+  mock.omitKey = "305"; // Acknowledge the last PUT but lose its final episode.
+  await createCollection.click();
+  await expect(page.getByRole("status")).toContainText("incomplete collection");
+  expect(collections.get("51")!.keys).toEqual(saved);
+  expect(collections.get("52")!.keys).toEqual(["101", "102", "105", ...extraEpisodes.slice(0, -1).map(([n]) => String(100 + n))]);
+});
+
+test("failed sync preserves saved library and manual guide links survive resync", async ({ page, site }) => {
+  const { button, nav, mock, sync, db } = site;
+  const query = (sql: string) => execFileSync("sqlite3", [db, sql], {encoding:"utf8"}).trim();
+  const sourceIds = () => query(`
+    SELECT s.id FROM source_episode s JOIN source_entry e ON s.entry_id=e.id
+    WHERE e.provider='plex' AND e.library='2' AND s.source_key='101' AND s.available=1
+    ORDER BY e.external_key`).split("\n");
+  const pinnedRule = () => query(`
+    SELECT r.id FROM current_guide c JOIN mapping_rule r ON r.id=c.rule_id
+    JOIN source_entry e ON e.id=c.entry_id
+    WHERE e.provider='plex' AND e.external_key='12' AND r.origin='manual'`);
+  await sync();
+  // The mock intentionally reuses episode keys across two different shows.
+  const before = sourceIds();
+  expect(new Set(before).size).toBe(2);
+  await nav("Library").click();
+  const createCollection = button("Create Plex collection");
+  mock.fail = true;
+  await button("Sync Plex").click();
+  await expect(page.getByRole("status")).toContainText("Plex rejected");
+  expect(sourceIds()).toEqual(before);
+  await page.reload({waitUntil:"networkidle"});
+  await expect(page.locator(".card")).toHaveCount(2);
+  await page.locator(".card").filter({hasText:"Unlisted"}).click();
+  await expect(createCollection).toBeDisabled();
+  await page.getByRole("combobox").fill("https://example.com/shows/naruto");
+  await button("Link guide").click();
+  await expect(page.getByRole("status")).toContainText("Enter an AnimeFillerList");
+  await page.getByRole("combobox").fill("naruto");
+  await button("Link guide").click();
+  await expect(page.locator("li")).toHaveCount(3);
+  await expect(createCollection).toBeEnabled();
+  const manual = pinnedRule();
+  expect(manual).not.toBe("");
+  mock.fail = false;
+  await page.locator("nav").getByText("Library").click();
+  await sync();
+  await expect(page.getByRole("status")).toContainText("2 matched");
+  expect(pinnedRule()).toBe(manual);
+  expect(sourceIds()).toEqual(before);
+  await page.reload({waitUntil:"networkidle"});
+  await page.locator(".card").filter({hasText:"Unlisted"}).click();
+  await expect(page.locator(".episode-row .number")).toHaveText(["S02 E01 (5)", "S01 E02 (2)", "S01 E01 (1)"]);
+});
+
+test("authorized webhook burst syncs once and throttles offline discovery", async ({ page, site }) => {
+  const { nav, host, db, mock, sync } = site;
+  await sync();
+  await nav("Library").click();
+  const {writes, extraEpisodes} = mock;
+  const webhook = host + "/webhooks/tautulli/recently-added";
+  const headers = { Authorization: "Bearer " + webhookToken };
+  const before = mock.scans;
+  const attemptsBeforeWebhook = mock.aniListAttempts;
+  const writesBeforeWebhook = writes.length;
+  expect((await page.request.post(webhook)).status()).toBe(401);
+  expect((await page.request.post(webhook, {headers:{ ...headers, Origin:"https://example.com" }})).status()).toBe(403);
+  extraEpisodes.push([206, 2, 202]);
+  for (let i = 0; i < 3; i++) {
+    expect((await page.request.post(webhook, { headers })).status()).toBe(202);
+  }
+  await expect.poll(() => execFileSync("sqlite3", [db,
+    "SELECT count(*) FROM plex_shows WHERE episodes LIKE '%Episode 206%'"
+  ], {encoding:"utf8"}).trim(), {timeout:10000}).toBe("2");
+  await expect.poll(() => mock.aniListAttempts).toBe(attemptsBeforeWebhook + 1);
+  // The provider failed. Home must reuse the short retry window.
+  await page.unroute("**/api/get_discovery*");
+  await nav("Home").click();
+  await expect(page.locator(".no-feed")).toHaveCount(2);
+  await expect(page.locator(".preview").first().locator(".card")).toHaveCount(2);
+  expect(mock.aniListAttempts).toBe(attemptsBeforeWebhook + 1);
+  expect(mock.scans).toBe(before + 1);
+  expect(writes).toHaveLength(writesBeforeWebhook);
+});
+
+for (const fault of ["changed total", "duplicate key"] as const) {
+  test(`sync preserves the last snapshot after a ${fault} across Plex pages`, async ({ site, page }) => {
+    const { mock, sync, db, button } = site;
+    const snapshot = () => execFileSync("sqlite3", [db,
+      "SELECT rating_key, slug, episodes, synced_at FROM plex_shows ORDER BY rating_key"
+    ], { encoding: "utf8" });
+    await sync();
+    const saved = snapshot();
+    expect(saved).toContain("Episode 5");
+
+    // The first show changes successfully before the second show's last page fails.
+    for (let n = 6; n <= 100; n++) mock.extraEpisodes.push([n, 2, n - 4]);
+    mock.pageFault = fault;
+    await button("Sync Plex").click();
+    await expect(page.getByRole("status")).toContainText("incomplete or unexpected data");
+    expect(snapshot()).toBe(saved);
+    expect(mock.writes).toHaveLength(0);
+
+    mock.pageFault = null;
+    await sync();
+    expect(snapshot()).toContain("Episode 100");
+  });
+}
+
+test("a webhook burst during an active scan queues exactly one follow-up", async ({ site, page }) => {
+  const { host, mock, db } = site;
+  const notify = async () => {
+    const response = await page.request.post(host + "/webhooks/tautulli/recently-added", {
+      headers: { Authorization: "Bearer " + webhookToken },
+    });
+    expect(response.status()).toBe(202);
+  };
+
+  mock.holdEpisodes = true;
+  await notify();
+  await expect.poll(() => Boolean(mock.releaseEpisodes), { timeout: 8000 }).toBe(true);
+  try {
+    // The first response is already captured. Only a fresh scan can see E06 on show 11.
+    mock.extraEpisodes.push([6, 2, 2]);
+    for (let i = 0; i < 3; i++) await notify();
+    expect(mock.scans).toBe(1);
+  } finally {
+    mock.releaseEpisodes!();
+  }
+  await expect.poll(() => execFileSync("sqlite3", [db,
+    "SELECT count(*) FROM plex_shows WHERE rating_key = '11' AND episodes LIKE '%Episode 6%'"
+  ], { encoding: "utf8" }).trim(), { timeout: 10000 }).toBe("1");
+
+  // Observe another full three-second debounce interval to catch a queued third scan.
+  await new Promise(resolve => setTimeout(resolve, 3500));
+  expect(mock.scans).toBe(2);
+  expect(mock.writes).toHaveLength(0);
+});
+
+test("startup keeps reviewed positions pending until guide evidence arrives", async ({site}) => {
+  const pending = () => execFileSync("sqlite3", [site.db, `
+    SELECT count(*) FROM source_episode s JOIN current_identity c ON c.source_episode_id=s.id
+      JOIN identity_decision d ON d.id=c.decision_id
+    WHERE s.key_kind='provider_position' AND s.available=1 AND d.reason='missing_target';
+  `], {encoding:"utf8"}).trim();
+  expect(pending()).toBe("2");
+  await site.sync();
+  expect(pending()).toBe("2");
+  expect(site.mock.writes).toEqual([]);
+});
+
+test("Bleach continuation keeps primary guide and exports confirmed canon and mixed", async ({page,site})=>{
+  const {button,nav,mock,sync,db}=site;
+  mock.series = {title:"Bleach", year:2004};
+  mock.extraEpisodes.push([301,17,1],[314,17,14],[341,17,41],[350,17,50]);
+  execFileSync("sqlite3",[db,`
+    UPDATE series SET slug='bleach',title='Bleach',anidb_id=2369;
+    INSERT INTO series(id,slug,title,last_fetched,anidb_id) VALUES
+    (randomblob(16),'bleach-thousand-year-blood-war','Thousand-Year Blood War',strftime('%Y-%m-%dT%H:%M:%SZ','now'),15449);
+    WITH guide(n,kind,t) AS (VALUES(1,'canon','Episode 301'),(14,'anime_canon','Episode 314'),
+    (41,'mixed','Episode 341'),(50,'canon','Different episode'))
+    INSERT INTO episodes(id,show_id,episode_num,episode_type,title)
+    SELECT randomblob(16),series.id,n,kind,t FROM guide,series WHERE series.slug!='bleach';
+  `]);
+  await sync();
+  await nav("Library").click();
+  const open=()=>page.locator(".card").filter({hasText:"Bleach"}).click();
+  await open();
+  await page.getByText("Season guides",{exact:true}).click();
+  await expect(page.getByLabel("Plex season")).toHaveValue("17");
+  await expect(page.getByLabel("Season guide URL or slug")).toHaveValue("bleach-thousand-year-blood-war");
+  await button("Link season").click();
+  await expect(page.getByRole("status")).toContainText("Linked season 17");
+  await expect(page.getByText("Matched guide · bleach",{exact:true})).toBeVisible();
+  await button(/^All/).click();
+  await expect(page.locator(".episode-row .number")).toContainText(["S17 E50","S17 E41 (41)","S17 E14 (14)","S17 E01 (1)","S01 E01 (1)"]);
+  await expect(page.locator(".episode-row").first()).toContainText("Unknown");
+  await expect(page.locator(".exports")).toContainText("6 eligible episodes");
+  await nav("Library").click();
+  await sync();
+  await open();
+  await button(/^Mixed/).click();
+  await button("Create Plex collection").click();
+  await expect(page.getByRole("status")).toContainText("with 6 episodes");
+  expect(mock.collections.get("50")!.keys).toEqual(["101","102","105","401","414","441"]);
+  await page.setViewportSize({width:375,height:812});
+  await page.locator("summary").filter({hasText:"Season guides"}).click();
+  await expect(page.getByText("Season 17 · Thousand-Year Blood War")).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  // A wrong offset must leave the saved assignment and its collection intact.
+  await page.getByLabel("Plex season").fill("17");
+  await page.getByLabel("Guide starts at").fill("2");
+  await page.getByLabel("Season guide URL or slug").fill("bleach-thousand-year-blood-war");
+  await button("Link season").click();
+  await expect(page.getByRole("status")).toContainText("Kept the previous link");
+  await page.getByRole("link", {name:"Season 17 · Thousand-Year Blood War"}).click();
+  await expect(page.locator(".exports")).toContainText("6 eligible episodes across all guides");
+  await nav("Library").click();
+  await open();
+  await page.locator("summary").filter({hasText:"Season guides"}).click();
+  await button("Remove season 17").click();
+  await expect(page.locator(".exports")).toContainText("3 eligible episodes");
+  expect(mock.writes).toHaveLength(1);
+});
+
+test("Hunter review separates date shifts from title exceptions and survives sync", async ({page, site}) => {
+  const {button, nav, mock, sync, db} = site;
+  mock.series = {title:"Hunter x Hunter", year:2011};
+  mock.metadata.set(137, {originallyAvailableAt:"2014-07-08"});
+  mock.metadata.set(142, {title:"Needles x And x Debt", originallyAvailableAt:"2014-08-12"});
+  mock.metadata.set(148, {originallyAvailableAt:"2014-09-23"});
+  mock.extraEpisodes.push([137,3,1], [142,3,6], [148,3,12]);
+  execFileSync("sqlite3", [db, `
+    UPDATE series SET slug='hunter-x-hunter', title='Hunter × Hunter (2011)', anidb_id=8550;
+    WITH g(n,t,d) AS (VALUES(137,'Episode 137','2014-07-09'),(142,'Needle × And × Debt','2014-08-13'),
+      (148,'Episode 148','2014-09-24'))
+    INSERT INTO episodes(id,show_id,episode_num,episode_type,title,airdate)
+    SELECT randomblob(16),series.id,n,'canon',t,d FROM g,series;
+  `]);
+  await sync();
+  await nav("Library").click();
+  const open = () => page.locator(".card").filter({hasText:"Hunter x Hunter"}).click();
+  await open();
+  await page.getByText("Matched guide · hunter-x-hunter").click();
+  await page.getByLabel("AnimeFillerList show URL or slug").fill("hunter-x-hunter");
+  await button("Link guide").click();
+  const review = page.locator("summary").filter({hasText:"Episode review"});
+  await expect(review).toContainText("3 pending");
+  if (!await page.locator(".episode-reviews[open]").count()) await review.click();
+  await expect(page.locator(".episode-reviews")).toContainText("Needle × And × Debt");
+  await button("Confirm 2 matching titles").click();
+  await expect(review).toContainText("1 pending");
+  await button(/^All/).click();
+  await expect(page.locator(".episode-row .number")).toHaveText(["S03 E12 (148)","S03 E06","S03 E01 (137)","S02 E01 (5)","S01 E04 (4)","S01 E03 (3)","S01 E02 (2)","S01 E01 (1)","S00 E01"]);
+  if (!await page.locator(".episode-reviews[open]").count()) await review.click();
+  await expect(button("Confirm S03 E06")).toBeVisible();
+  await button("Confirm S03 E06").click();
+  await expect(review).toContainText("3 confirmed");
+  await nav("Library").click();
+  await sync();
+  await open();
+  await button("Create Plex collection").click();
+  await expect(page.getByRole("status")).toContainText("with 6 episodes");
+  expect(mock.collections.get("50")!.keys).toEqual(["101","102","105","237","242","248"]);
+  await page.setViewportSize({width:375,height:812});
+  if (!await page.locator(".episode-reviews[open]").count()) await review.click();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await button("Undo S03 E06").click();
+  await expect(review).toContainText("1 pending");
+  await expect(page.locator(".exports")).toContainText("5 eligible episodes");
+  expect(mock.writes).toHaveLength(1);
+});
+
+test("Shippuden review explains reused titles and keeps filler out of the collection", async ({page, site}) => {
+  const {button, nav, mock, sync, db} = site;
+  mock.series = {title:"Naruto Shippuden", year:2007};
+  mock.extraEpisodes.push([149,7,6], [258,12,16], [260,12,18], [450,20,19]);
+  mock.metadata.set(149, {title:"Parting", originallyAvailableAt:"2010-02-25"});
+  mock.metadata.set(258, {title:"Rivals", originallyAvailableAt:"2012-04-12"});
+  mock.metadata.set(260, {title:"Parting", originallyAvailableAt:"2012-04-26"});
+  mock.metadata.set(450, {title:"Rivals", originallyAvailableAt:"2016-02-25"});
+  execFileSync("sqlite3", [db, `
+    UPDATE series SET slug='naruto-shippuden', title='Naruto Shippuden', anidb_id=4880;
+    WITH g(n,t,d) AS (VALUES(149,'Separation','2010-02-25'), (258,'Rivals','2012-04-12'),
+      (260,'Parting','2012-04-26'), (450,'Rival','2016-02-25'))
+    INSERT INTO episodes(id,show_id,episode_num,episode_type,title,airdate)
+    SELECT randomblob(16),series.id,n,'filler',t,d FROM g,series;
+  `]);
+  await sync();
+  await nav("Library").click();
+  const open = () => page.locator(".card").filter({hasText:"Naruto Shippuden"}).click();
+  await open();
+  await page.getByText("Matched guide · naruto-shippuden").click();
+  await page.getByLabel("AnimeFillerList show URL or slug").fill("naruto-shippuden");
+  await button("Link guide").click();
+  const summary = page.locator(".episode-reviews summary");
+  await expect(summary).toContainText("2 pending");
+  await page.setViewportSize({width:375,height:812});
+  await summary.click();
+  await expect(page.locator(".episode-review")).toContainText(["guide 260. The airdate matches guide 149", "guide 258. The airdate matches guide 450"]);
+  await expect(button(/matching titles/)).toHaveCount(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await button("Confirm S07 E06").click();
+  await expect(summary).toContainText("1 pending");
+  if (!await page.locator(".episode-reviews[open]").count()) await summary.click();
+  await button("Confirm S20 E19").click();
+  await expect(summary).toContainText("2 confirmed");
+  expect(mock.writes).toHaveLength(0);
+  await page.setViewportSize({width:1280,height:800});
+  await nav("Library").click();
+  await sync();
+  await open();
+  await button(/^Filler/).click();
+  await expect(page.locator(".episode-row .number")).toHaveText(["S20 E19 (450)","S12 E18 (260)","S12 E16 (258)","S07 E06 (149)","S01 E03 (3)"]);
+  await button("Create Plex collection").click();
+  await expect(page.getByRole("status")).toContainText("with 3 episodes");
+  expect(mock.collections.get("50")!.keys).toEqual(["101","102","105"]);
+});
+
+test("Kai shows Japanese order and exports Mixed without the international filler", async ({page,site})=>{
+  const {button,nav,mock,sync,db}=site;
+  mock.series={title:"Dragon Ball Z Kai",year:2009};
+  mock.extraEpisodes.push([104,2,3],[107,2,5],[166,2,60]);
+  mock.metadata.set(104,{originallyAvailableAt:"2014-04-20"});
+  mock.metadata.set(107,{originallyAvailableAt:"2014-05-04"});
+  mock.metadata.set(166,{originallyAvailableAt:"2015-06-21"});
+  execFileSync("sqlite3",[db,`
+    UPDATE series SET slug='dragon-ball-z-kai', title='Dragon Ball Z Kai', anidb_id=6399;
+    UPDATE episodes SET episode_num=99 WHERE episode_num=5;
+    WITH g(n,d,k) AS (VALUES
+      (101,'2017-01-21','filler'),(104,'2014-04-20','mixed'),
+      (107,'2014-05-04','mixed'),(166,'2015-06-21','mixed'))
+    INSERT INTO episodes(id,show_id,episode_num,episode_type,title,airdate)
+      SELECT randomblob(16),series.id,n,k,'Episode '||n,d FROM g,series;
+  `]);
+  await sync();
+  await nav("Library").click();
+  await page.locator(".card").filter({hasText:"Dragon Ball Z Kai"}).click();
+  await expect(page.getByText(/Season 2 · Japanese broadcast order/)).toBeVisible();
+  await expect(page.locator(".episode-row .number")).toHaveText(["S02 E60 (166)","S02 E05 (107)","S02 E03 (104)","S02 E01 (99)","S01 E02 (2)","S01 E01 (1)"]);
+  await button(/^Filler/).click();
+  await button("Create Plex collection").click();
+  await expect(page.getByRole("status")).toContainText("with 6 episodes");
+  expect(mock.collections.get("50")!.keys).toEqual(["101","102","105","204","207","266"]);
+});
+
+test("One Piece review preserves the special and the episodes on both sides", async ({page,site}) => {
+  const {button,nav,mock,sync,db}=site;
+  mock.series={title:"One Piece",year:1999};
+  mock.extraEpisodes.push([589,16,11],[590,0,39],[591,16,12],[592,16,13],[1169,23,14]);
+  mock.metadata.set(589,{originallyAvailableAt:"2013-03-31"});
+  mock.metadata.set(590,{title:"History's Strongest Collaboration vs. Glutton of the Sea (II)",originallyAvailableAt:"2013-04-07"});
+  mock.metadata.set(591,{originallyAvailableAt:"2013-04-14"});
+  mock.metadata.set(592,{originallyAvailableAt:"2013-04-21"});
+  execFileSync("sqlite3",[db,`
+    UPDATE series SET slug='one-piece', title='One Piece', anidb_id=69;
+    WITH g(n,t,d,k) AS (VALUES
+      (589,'Episode 589','2013-03-31','canon'),
+      (590,'History''s Strongest Collaboration vs. Glutton of the Sea','2013-04-07','filler'),
+      (591,'Episode 591','2013-04-14','canon'),
+      (592,'Episode 592','2013-04-21','mixed'))
+    INSERT INTO episodes(id,show_id,episode_num,episode_type,title,airdate)
+    SELECT randomblob(16),series.id,n,k,t,d FROM g,series;
+  `]);
+  await sync();
+  await nav("Library").click();
+  const open = () => page.locator(".card").filter({hasText:"One Piece"}).click();
+  await open();
+  await page.getByText("Matched guide · one-piece").click();
+  await page.getByLabel("AnimeFillerList show URL or slug").fill("one-piece");
+  await button("Link guide").click();
+  const summary = page.locator(".episode-reviews summary");
+  await expect(summary).toContainText("1 pending");
+  await summary.click();
+  await expect(page.locator(".episode-review")).toContainText("Special · excluded from collections");
+  await button("Confirm S00 E39").click();
+  await expect(summary).toContainText("1 confirmed");
+  await nav("Library").click();
+  await sync();
+  await open();
+  await button(/^All/).click();
+  await expect(page.locator(".episode-row .number")).toContainText(["S23 E14","S16 E13 (592)","S16 E12 (591)","S16 E11 (589)","S00 E39 (590)"]);
+  await expect(page.locator(".episode-row").first()).toContainText("Unknown");
+  await button(/^Filler/).click();
+  await button("Create Plex collection").click();
+  await expect(page.getByRole("status")).toContainText("with 6 episodes");
+  expect(mock.collections.get("50")!.keys).toEqual(["101","102","105","689","691","692"]);
+});
+
+test("unknown episodes stay visible without a guide or a mapping cache", async ({page,site}) => {
+  site.mock.episodeIds=true;
+  await site.sync();
+  await site.nav("Library").click();
+  await page.locator(".card").filter({hasText:"Unlisted Show"}).click();
+  await expect(page.locator(".episode-row")).toHaveCount(6);
+  await expect(page.locator(".classification-note")).toContainText("Identified through Plex (5)");
+  await expect(page.locator(".classification-note")).toContainText("5 regular episodes");
+  await expect(page.locator(".classification-note")).toContainText("excluded from collections");
+  await expect(site.button("Create Plex collection")).toBeDisabled();
+  await page.setViewportSize({width:375,height:740});
+  const row=page.locator(".episode-row").first();
+  await row.focus();
+  await row.press("Enter");
+  await expect(page.locator(".media-files")).toContainText("Filler status unknown");
+  await expect(page.locator(".media-files")).toContainText("Plex supplied a unique TVDB episode ID");
+  await expect(row.locator(".number")).toHaveText("S02 E01");
+  await row.press("Enter");
+  const special=page.locator(".episode-row").filter({hasText:"S00 E01"});
+  await expect(special.locator(".number")).toHaveText("S00 E01");
+  await expect(special).toContainText("Unknown");
+  await special.press("Enter");
+  await expect(page.locator(".media-files")).toContainText("Special · excluded from collections");
+  await expect(page.locator(".media-files")).toContainText("Plex supplied a unique TVDB episode ID");
+  await expect(site.button("Create Plex collection")).toBeDisabled();
+  expect(site.mock.writes).toHaveLength(0);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test.describe("provider evidence", () => {
+  test.use({mappingCache:true});
+  test("confirm a primary AniDB link without approving episode reviews", async ({page,site}) => {
+    const {mock,db,sync,nav,button} = site;
+    mock.series = {title:"Example",year:2015};
+    for (const n of [1,2,3]) {
+      mock.metadata.set(n, {originallyAvailableAt:`2015-01-0${n*2}`});
+    }
+    execFileSync("sqlite3",[db,`
+      UPDATE series SET slug='example', title='Example';
+      UPDATE episodes SET airdate='2015-01-0'||(episode_num*2-1);
+      INSERT INTO anidb_titles VALUES(randomblob(16),132,4,'en','Example','example');
+      INSERT INTO anidb_titles VALUES(randomblob(16),8550,1,'en','Example','example');
+    `]);
+    await sync();
+    execFileSync("sqlite3",[db,`UPDATE plex_shows SET discovery='{"ids":[100]}' WHERE rating_key='11'`]);
+    await page.reload({waitUntil:"networkidle"});
+    await nav("Library").click();
+    await page.locator(".card").filter({hasText:"Example"}).click();
+    const link = button("Link AniDB 132");
+    await expect(link).toBeVisible();
+    await expect(page.locator(".episode-reviews")).toHaveCount(0);
+    await link.click();
+    const review = page.locator(".episode-reviews summary");
+    await expect(review).toContainText("3 pending · 0 confirmed");
+    await expect(link).toHaveCount(0);
+    expect(execFileSync("sqlite3",[db,`
+      SELECT anidb_id,anidb_series_id FROM series JOIN source_entry ON slug=external_key
+        WHERE provider='animefillerlist' AND slug='example';
+    `],{encoding:"utf8"}).trim()).toBe("132|132");
+    expect(mock.writes).toHaveLength(0);
+  });
+  test("differing provider titles require individual approval and survive a resync", async ({page,site}) => {
+    const {mock, db, sync, nav, button} = site;
+    mock.series = {title:"Toriko", year:2011};
+    for (const n of [1,2,3]) {
+      mock.metadata.set(n, {title:`Translated ${n}`, originallyAvailableAt:`2011-04-0${n}`});
+    }
+    execFileSync("sqlite3", [db, `
+      UPDATE series SET slug='toriko', title='Toriko', anidb_id=8142;
+      UPDATE episodes SET airdate='2011-04-0'||episode_num WHERE episode_num<=3;
+    `]);
+    await sync();
+    await nav("Library").click();
+    const open = () => page.locator(".card").filter({hasText:"Toriko"}).click();
+    await open();
+    await page.getByText("Matched guide · toriko").click();
+    await page.getByLabel("AnimeFillerList show URL or slug").fill("toriko");
+    await button("Link guide").click();
+    const panel = page.locator(".episode-reviews");
+    await expect(panel.locator("summary")).toContainText("3 pending");
+    await panel.locator("summary").click();
+    await expect(panel.getByText("Different titles · same airdate · review individually")).toHaveCount(3);
+    await expect(panel.locator("button.primary")).toHaveCount(0);
+    await button("Confirm S01 E03").click();
+    await expect(panel.locator("summary")).toContainText("2 pending · 1 confirmed");
+    await nav("Library").click();
+    await sync();
+    await open();
+    await expect(panel.locator("summary")).toContainText("2 pending · 1 confirmed");
+    await panel.locator("summary").click();
+    await button("Undo S01 E03").click();
+    await expect(panel.locator("summary")).toContainText("3 pending · 0 confirmed");
+    await expect(page.locator(".exports")).toContainText("3 eligible episodes");
+    expect(mock.writes).toHaveLength(0);
+  });
+  test("review numbered parts on the same date without changing eligibility", async ({page, site}) => {
+    const {mock, db, sync, nav, button} = site;
+    mock.series = {title:"Example", year:2015};
+    for (const n of [1,2,3,4]) {
+      mock.metadata.set(n, {title:`Journey (${n})`, originallyAvailableAt:`2015-01-0${n}`});
+    }
+    execFileSync("sqlite3", [db, `
+      UPDATE series SET slug='example', title='Example', anidb_id=132;
+      UPDATE episodes SET title='Journey, Part '||episode_num, airdate='2015-01-0'||episode_num
+        WHERE episode_num<=4;
+    `]);
+    await sync();
+    await nav("Library").click();
+    await page.locator(".card").filter({hasText:"Example"}).click();
+    await page.getByText("Matched guide · example").click();
+    await page.getByLabel("AnimeFillerList show URL or slug").fill("example");
+    await button("Link guide").click();
+    const review = page.locator(".episode-reviews summary");
+    await expect(review).toContainText("3 pending");
+    await review.click();
+    await expect(page.getByText("Matching part number · same airdate")).toHaveCount(3);
+    await expect(page.locator(".episode-reviews")).not.toContainText("Journey (4)");
+    const eligibility = page.locator(".exports");
+    await expect(eligibility).toContainText("3 eligible episodes");
+    await button("Confirm 3 numbered titles").click();
+    await expect(review).toContainText("3 confirmed");
+    await expect(eligibility).toContainText("3 eligible episodes");
+    await button("Undo S01 E02").click();
+    await expect(review).toContainText("1 pending · 2 confirmed");
+    await expect(eligibility).toContainText("3 eligible episodes");
+    expect(mock.writes).toHaveLength(0);
+  });
+  test("review a later season and show unconfirmed identities without changing filler status",async ({page,site})=>{
+    const {mock,db,sync,nav,button}=site;
+    mock.series={title:"Example",year:2015};
+    mock.extraEpisodes.push([7,2,3],[8,2,4]);
+    mock.metadata.set(5,{originallyAvailableAt:"2016-01-02"});
+    mock.metadata.set(7,{originallyAvailableAt:"2016-01-16"});
+    mock.metadata.set(8,{originallyAvailableAt:"2016-01-23"});
+    execFileSync("sqlite3",[db,`
+      UPDATE series SET slug='example', title='Example', anidb_id=132;
+      UPDATE episodes SET airdate='2016-01-01' WHERE episode_num=5;
+      WITH g(n,d) AS (VALUES (7,'2016-01-15'),(8,'2016-01-22'))
+      INSERT INTO episodes(id,show_id,episode_num,title,airdate,episode_type)
+        SELECT randomblob(16),id,n,'Episode '||n,d,'canon' FROM series,g;
+      INSERT INTO anidb_titles VALUES(randomblob(16),456,1,'en','Unlisted Show','unlisted show');
+    `]);
+    await sync();
+    await nav("Library").click();
+    const open=()=>page.locator(".card").filter({hasText:"Example"}).click();
+    await open();
+    await page.getByText("Matched guide · example").click();
+    await page.getByLabel("AnimeFillerList show URL or slug").fill("example");
+    await button("Link guide").click();
+    const review=page.locator(".episode-reviews summary");
+    await expect(review).toContainText("3 pending");
+    await review.click();
+    await button("Confirm 3 matching titles").click();
+    await expect(review).toContainText("3 confirmed");
+    await nav("Library").click();
+    await sync();
+    await open();
+    await expect(review).toContainText("3 confirmed");
+    await expect(page.locator(".exports")).toContainText("5 eligible episodes");
+    await review.click();
+    await button("Undo S02 E03").click();
+    await expect(review).toContainText("1 pending");
+    await expect(page.locator(".exports")).toContainText("4 eligible episodes");
+    execFileSync("sqlite3",[db,`UPDATE plex_shows SET discovery='{"ids":[111]}' WHERE rating_key='12'`]);
+    await nav("Library").click();
+    await page.locator(".card").filter({hasText:"Unlisted Show"}).click();
+    await expect(page.locator(".classification-note")).toContainText("AniDB matches (4)");
+    const row=page.locator(".episode-row").filter({hasText:"S01 E03"});
+    await expect(row).toContainText("Unknown");
+    await expect(row.locator(".number")).toHaveText("S01 E03");
+    await row.click();
+    await expect(page.locator(".media-files")).toContainText("series 456, episode 3 · unconfirmed");
+    await expect(button("Create Plex collection")).toBeDisabled();
+    expect(mock.writes).toHaveLength(0);
+  });
+});
+
+test("a missing series start date cannot relink a remake to an older cached guide",async ({site})=>{
+  const {mock,db,sync}=site;
+  mock.series={title:"Rurouni Kenshin",year:2023};
+  execFileSync("sqlite3",[db,`
+    UPDATE series SET title='Rurouni Kenshin', slug='original', start_date=NULL;
+    UPDATE episodes SET airdate='1996-01-10' WHERE episode_num=1;
+  `]);
+  await sync();
+  const linked=()=>execFileSync("sqlite3",[db,"SELECT coalesce(slug,'unlinked') FROM plex_shows WHERE rating_key='11'"]).toString().trim();
+  expect(linked()).toBe("unlinked");
+  execFileSync("sqlite3",[db,`
+    INSERT INTO series(id,title,slug,last_fetched) VALUES(randomblob(16),'Rurouni Kenshin (2023) (Meiji Kenkaku Romantan (2023))','remake',strftime('%Y-%m-%dT%H:%M:%SZ','now'));
+    INSERT INTO episodes(id,show_id,episode_num,airdate,title,episode_type)
+    SELECT randomblob(16),id,1,'2023-07-07','Episode 1','canon' FROM series WHERE slug='remake';
+  `]);
+  await sync();
+  await expect.poll(linked).toBe("remake");
 });

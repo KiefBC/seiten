@@ -43,22 +43,28 @@ async fn main() {
     };
     log!("  database connected");
 
-    match db.get_schema_registry("entity::*").sync(&db).await {
-        Ok(_) => log!("  schema synced"),
-        Err(e) => {
-            panic!("Schema sync failed: {}", e);
+    match api::identity::initialize(&db).await {
+        Ok(Some(_)) => log!("  identity schema ready, verified pre-upgrade backup beside database"),
+        Ok(None) => log!("  identity schema ready"),
+        Err(e) => panic!("Database startup stopped before serving requests: {e}"),
+    }
+
+    // No other writers have started. A failed file import leaves the last
+    // reviewed snapshot in place and the existing library available.
+    if let Some(path) = std::env::var_os("SEITEN_EPISODE_MAPPINGS").filter(|p| !p.is_empty()) {
+        match std::fs::read_to_string(path) {
+            Ok(json) => match api::identity::providers::replace(&db, &json).await {
+                Ok(()) => log!("  episode mapping rules loaded"),
+                Err(_) => eprintln!("Episode mapping import failed. Kept the saved rules."),
+            },
+            Err(_) => eprintln!("Could not read SEITEN_EPISODE_MAPPINGS. Kept the saved rules."),
         }
     }
 
-    // Older databases may contain duplicates from concurrent manual scrapes.
-    // Retain those rows until their guide is refreshed, rather than deleting data.
-    if let Err(e) = db.execute_unprepared(
-        "CREATE UNIQUE INDEX IF NOT EXISTS episodes_show_number ON episodes(show_id, episode_num)"
-    ).await {
-        eprintln!("Could not enforce unique guide numbers: {e}");
-    }
-
     // The saved library remains usable while the title cache refreshes.
+    if let Some(dir) = std::env::var_os("SEITEN_MAPPING_CACHE").filter(|p| !p.is_empty()) {
+        tokio::spawn(api::identity::automatic::run(db.clone(), dir.into()));
+    }
     let catalog = db.clone();
     let refresh = std::sync::Arc::new(tokio::sync::Mutex::new(()));
     let guard = refresh.clone().lock_owned().await;
@@ -77,6 +83,10 @@ async fn main() {
 
     let app = Router::new()
         .route("/posters/{key}", axum::routing::get(api::plex::poster))
+        .route(
+            "/webhooks/tautulli/recently-added",
+            api::tautulli::route(app_state.clone()),
+        )
         .leptos_routes_with_context(
             &app_state,
             routes,
