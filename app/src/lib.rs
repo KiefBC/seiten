@@ -12,7 +12,7 @@ pub use types::*;
 pub mod api;
 mod discovery;
 mod ui;
-pub use discovery::{Discovery, Pick, ShowInfo};
+pub use discovery::{Airtime, Broadcast, CalendarRange, Discovery, Pick, ShowInfo};
 #[cfg(feature = "ssr")]
 use std::sync::Arc;
 #[cfg(feature = "ssr")]
@@ -41,6 +41,7 @@ pub struct AppState {
     anidb_requests: Arc<Mutex<tokio::time::Instant>>,
     job: Arc<Mutex<Job>>,
     discovery: Arc<api::discovery::Cache>,
+    settings: Settings,
 }
 
 #[cfg(feature = "ssr")]
@@ -60,6 +61,7 @@ impl AppState {
         Self {
             leptos_options,
             db,
+            settings: Settings::from_env(&http),
             http,
             refresh,
             job: Default::default(),
@@ -111,10 +113,16 @@ pub fn App() -> impl IntoView {
             <main>
                 <Routes fallback=|| "Page not found.".into_view()>
                     <Route path=StaticSegment("") view=HomePage />
+                    <Route path=StaticSegment("settings") view=ui::SettingsPage />
                 </Routes>
             </main>
         </Router>
     }
+}
+
+#[server]
+async fn get_settings() -> Result<Settings, ServerFnError> {
+    Ok(expect_context::<AppState>().settings)
 }
 
 #[server]
@@ -125,6 +133,11 @@ async fn get_library() -> Result<Library, ServerFnError> {
 #[server]
 async fn get_discovery() -> Result<Discovery, ServerFnError> {
     Ok(api::discovery::home(&expect_context::<AppState>()).await?)
+}
+
+#[server]
+async fn get_calendar(range: CalendarRange) -> Result<Vec<Broadcast>, ServerFnError> {
+    Ok(api::discovery::calendar(&expect_context::<AppState>(), range).await?)
 }
 
 #[server]

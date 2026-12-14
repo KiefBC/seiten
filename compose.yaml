@@ -1,0 +1,23 @@
+services:
+  seiten:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${SEITEN_BIND:-127.0.0.1}:${SEITEN_PORT:-3000}:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      # For Plex on the Docker host, omit PLEX_URL or replace the example's 127.0.0.1.
+      PLEX_URL: ${PLEX_URL:-http://host.docker.internal:32400}
+      PLEX_TOKEN: ${PLEX_TOKEN:-}
+      PLEX_LIBRARIES: ${PLEX_LIBRARIES:-}
+      ANIDB_CLIENT_ID: ${ANIDB_CLIENT_ID:-}
+      ANIDB_CLIENT_VERSION: ${ANIDB_CLIENT_VERSION:-1}
+      RECOMMENDATION_TTL_SECONDS: ${RECOMMENDATION_TTL_SECONDS:-}
+      TAUTULLI_WEBHOOK_TOKEN: ${TAUTULLI_WEBHOOK_TOKEN:-}
+    volumes:
+      - seiten-data:/data
+
+volumes:
+  seiten-data:

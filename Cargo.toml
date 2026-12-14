@@ -44,6 +44,7 @@ reactive_stores = "0.3.1"
 quick-xml = {  version = "0.41", features = ["serialize"] }
 flate2 = "1.1"
 serde_json = "1"
+subtle = "2.6"
 
 # See https://github.com/leptos-rs/cargo-leptos for documentation of all the parameters.
 

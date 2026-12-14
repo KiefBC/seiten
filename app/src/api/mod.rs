@@ -4,6 +4,8 @@ pub mod discovery;
 pub mod library;
 mod matching;
 pub mod plex;
+mod settings;
+pub mod tautulli;
 
 use leptos::prelude::ServerFnError;
 use sea_orm::DbErr;

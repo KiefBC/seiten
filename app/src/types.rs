@@ -92,3 +92,12 @@ pub struct Job {
     pub error: bool,
     pub message: String,
 }
+
+/// Public configuration only. Connection credentials stay on the server.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Settings {
+    pub plex_configured: bool,
+    pub webhook_enabled: bool,
+    pub home_ttl_seconds: u64,
+    pub tag_ttl_seconds: u64,
+}

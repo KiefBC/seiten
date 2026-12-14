@@ -77,6 +77,10 @@ async fn main() {
 
     let app = Router::new()
         .route("/posters/{key}", axum::routing::get(api::plex::poster))
+        .route(
+            "/webhooks/tautulli/recently-added",
+            api::tautulli::route(app_state.clone()),
+        )
         .leptos_routes_with_context(
             &app_state,
             routes,

@@ -10,22 +10,6 @@
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs { inherit system; };
-        # Leptos 0.8.15 pins wasm-bindgen =0.2.106 (via js-sys/web-sys), but
-        # nixpkgs ships wasm-bindgen-cli 0.2.121. cargo-leptos requires the CLI
-        # to match the crate exactly, so build the matching 0.2.106 from crates.io.
-        # MAINTENANCE: on a Leptos upgrade, check the new wasm-bindgen version in
-        # Cargo.lock, bump `version` below, and re-run with both hashes set to
-        # lib.fakeHash to discover the new `hash` and `cargoHash` from the build errors.
-        wasmBindgenCli = pkgs.rustPlatform.buildRustPackage rec {
-          pname = "wasm-bindgen-cli";
-          version = "0.2.106";
-          src = pkgs.fetchCrate {
-            inherit pname version;
-            hash = "sha256-M6WuGl7EruNopHZbqBpucu4RWz44/MSdv6f0zkYw+44=";
-          };
-          cargoHash = "sha256-ElDatyOwdKwHg3bNH/1pcxKI7LXkhsotlDPQjiLHBwA=";
-          doCheck = false;
-        };
       in
       {
         devShells.default = pkgs.mkShell {
@@ -45,8 +29,7 @@
             just
             cargo-leptos
             cargo-watch
-            wasmBindgenCli # generates JS<->WASM glue from the frontend .wasm;
-            # pinned to 0.2.106 to match the wasm-bindgen crate (see let-binding above).
+            wasm-bindgen-cli_0_2_106 # Must match the wasm-bindgen pin in Cargo.toml.
             binaryen # wasm-opt, used by cargo-leptos release builds
             nodejs # Playwright e2e
 
