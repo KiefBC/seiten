@@ -696,3 +696,25 @@ body:has(#site-menu[open]) { overflow: hidden }
   .settings-panel span, .setting strong { font-size: .77rem; gap: 5px }
   .settings-panel details p, .settings-panel .example { margin-inline: 14px }
 }
+
+.season-guides form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; width:min(100%,720px) }
+.season-guides label { display:block; padding:10px 13px 0; min-width:0 }
+.season-guides input { min-height:36px; display:block }
+.season-source { grid-column:1/-1 }
+.season-guides form button { justify-self:start; grid-column:1/-1 }
+.season-link { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px; width:min(100%,720px) }
+.season-link a { color:var(--sea); overflow-wrap:anywhere }
+.season-link small { display:block; margin-top:5px }
+@media(min-width: 840px) {
+  .season-guides form { grid-template-columns:120px 140px minmax(0,1fr) auto; align-items:center }
+  .season-source, .season-guides form button { grid-column:auto }
+}
+
+.episode-review {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 12px; margin-top: 15px; padding-top: 15px; border-top: 1px solid var(--line);
+  line-height: 1.6; overflow-wrap: anywhere;
+}
+.episode-review small { color: var(--sea) }
+.episode-review b { color: var(--paper) }
+.episode-reviews button { max-width: 100%; white-space: normal }

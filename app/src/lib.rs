@@ -173,6 +173,33 @@ async fn import_guide(input: String, show: Option<String>) -> Result<String, Ser
 }
 
 #[server]
+async fn link_anidb(id: String, slug: String, aid: i32) -> Result<String, ServerFnError> {
+    Ok(api::library::link_anidb(&expect_context::<AppState>(), &id, &slug, aid).await?)
+}
+
+#[server]
+async fn review_episodes(
+    id: String,
+    tokens: Vec<String>,
+    approve: bool,
+) -> Result<String, ServerFnError> {
+    Ok(api::library::review_episodes(&expect_context::<AppState>(), &id, tokens, approve).await?)
+}
+
+#[server]
+async fn set_season_guide(
+    id: String,
+    season: i32,
+    input: Option<String>,
+    first: i32,
+) -> Result<String, ServerFnError> {
+    Ok(
+        api::library::season_guide(&expect_context::<AppState>(), &id, season, input, first)
+            .await?,
+    )
+}
+
+#[server]
 async fn create_collection(id: String) -> Result<String, ServerFnError> {
     Ok(api::library::create_collection(&expect_context::<AppState>(), &id).await?)
 }

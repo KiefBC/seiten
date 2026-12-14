@@ -81,6 +81,7 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "subtle",
  "tokio",
  "url",
@@ -1151,6 +1152,8 @@ dependencies = [
  "chrono",
  "sea-orm",
  "serde",
+ "url",
+ "uuid",
 ]
 
 [[package]]

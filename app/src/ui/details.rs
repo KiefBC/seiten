@@ -4,6 +4,7 @@ use super::*;
 pub(super) fn Detail(show: Summary) -> impl IntoView {
     let ui = expect_context::<Controls>();
     let id = StoredValue::new(show.id.clone());
+    let provider_link = show.anidb_link.zip(show.slug.clone());
     let episodes = Resource::new(move || id.get_value(), get_episodes);
     let back = if show.plex {
         "/?tab=library"
@@ -26,7 +27,14 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
         ui.data.with_untracked(|data| {
             data.shows
                 .iter()
-                .filter(|s| s.plex && s.slug.is_some() && s.slug == show.slug)
+                .filter(|s| {
+                    s.plex
+                        && s.slug.is_some()
+                        && (s.slug == show.slug
+                            || s.season_guides
+                                .iter()
+                                .any(|g| Some(&g.slug) == show.slug.as_ref()))
+                })
                 .cloned()
                 .collect::<Vec<_>>()
         })
@@ -49,13 +57,15 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                             <div class="actions">
                                 <button
                                     class="primary"
-                                    disabled=move || ui.busy.get() || series.canon == 0
+                                    disabled=move || ui.busy.get() || series.eligible == 0
                                     on:click=move |_| ui.collection(key.get_value())
                                 >
                                     <Icon name="collection" />
                                     {label}
                                 </button>
-                                <small>{format!("{} canon episodes", series.canon)}</small>
+                                <small>{if series.season_guides.is_empty(){
+                                    format!("{} eligible episodes", series.eligible)
+                                }else{format!("{} eligible episodes across all guides",series.eligible)}}<br/>"Canon, Anime canon and Mixed · no specials"</small>
                             </div>
                         }
                     })
@@ -219,6 +229,29 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                     }
                         .into_any()
                 })}
+            {provider_link.map(|((aid,tv),slug)|view!{
+                <details class="guide-hint" open>
+                    <summary>"Suggested AniDB series"</summary>
+                    <p>
+                        "TVDB "{tv}" maps the premiere to this series. Check the "
+                        <a href=format!("https://anidb.net/anime/{aid}") target="_blank" rel="noopener noreferrer">"AniDB entry"</a>
+                        " before linking this guide. Episode reviews stay separate."
+                    </p>
+                    <button class="secondary" disabled=move || ui.busy.get()
+                        on:click=move |_|ui.link_anidb(id.get_value(),slug.clone(),aid)>
+                        {format!("Link AniDB {aid}")}
+                    </button>
+                </details>
+            })}
+            {(!show.reviews.is_empty()).then(move || view! {
+                <EpisodeReviews id=id reviews=show.reviews />
+            })}
+            {(show.plex && has_guide).then(move || view!{
+                {show.episode_order.map(|order|view!{
+                    <p class="guide-hint">{order}" · Based on episode metadata. The video cut is unverified."</p>
+                })}
+                <SeasonGuides id=id guides=show.season_guides suggestion=show.suggestion />
+            })}
             <Suspense fallback=|| {
                 view! { <p>"Loading episodes…"</p> }
             }>
@@ -284,6 +317,18 @@ pub(super) fn EpisodeRow(ep: Episode, plex: bool) -> impl IntoView {
             </button>
             <Show when=move || expanded.get()>
                 <div class="media-files">
+                    {(ep.season==Some(0)).then(|| view!{
+                        <p>"Special · excluded from collections"</p>
+                    })}
+                    {(ep.season!=Some(0) && ep.kind==EpisodeType::Unknown).then(|| view!{
+                        <p>"Filler status unknown · excluded from collections"</p>
+                    })}
+                    {ep.plex_identified.then(||view!{
+                        <p>"Plex supplied a unique TVDB episode ID."</p>
+                    })}
+                    {ep.anidb_hint.map(|(aid,n)|view!{
+                        <p>{format!("Possible AniDB match · series {aid}, episode {n} · unconfirmed")}</p>
+                    })}
                     {move || {
                         files
                             .with_value(|files| {
@@ -333,4 +378,117 @@ pub(super) fn EpisodeRow(ep: Episode, plex: bool) -> impl IntoView {
             </Show>
         </li>
     }.into_any()
+}
+
+#[component]
+fn SeasonGuides(
+    id: StoredValue<String>,
+    guides: Vec<SeasonGuide>,
+    suggestion: Option<(i32, String)>,
+) -> impl IntoView {
+    let ui = expect_context::<Controls>();
+    let season = RwSignal::new(
+        suggestion
+            .as_ref()
+            .map(|(n, _)| n.to_string())
+            .unwrap_or_default(),
+    );
+    let input = RwSignal::new(suggestion.map(|(_, s)| s).unwrap_or_default());
+    let first = RwSignal::new("1".to_string());
+    view! {
+        <details class="season-guides">
+            <summary>"Season guides"{guides.iter().map(|g|format!(" · S{:02} {}",g.season,g.title)).collect::<String>()}</summary>
+            <p>"Numbers in parentheses follow each season’s guide. Enter the guide number for E01, even if that episode is missing. Other seasons keep the main guide."</p>
+            {guides.into_iter().map(|guide|{
+                let s=guide.season;
+                let href=link(&format!("guide:{}",guide.slug));
+                view!{
+                    <div class="season-link">
+                        <div>
+                            <a href=href>{format!("Season {s} · {}",guide.title)}</a>
+                            <small>{format!("E01–E{:02} · Guide {}–{}",guide.last,guide.first,guide.first+(guide.last-1))}</small>
+                        </div>
+                        <button class="secondary" aria-label=format!("Remove season {s}") disabled=move||ui.busy.get()
+                            on:click=move |_|ui.season_guide(id.get_value(),s,None,1)>"Remove"</button>
+                    </div>
+                }
+            }).collect_view()}
+            <form on:submit=move |ev|{
+                ev.prevent_default();
+                if !ui.busy.get_untracked(){
+                    ui.season_guide(id.get_value(),season.get_untracked().parse().unwrap_or_default(),Some(input.get_untracked()),first.get_untracked().parse().unwrap_or_default());
+                }
+            }>
+                <label>"Plex season"<input required type="number" min="1" value=season.get_untracked() on:input=move|ev|season.set(event_target_value(&ev)) /></label>
+                <label>"Guide starts at"<input required type="number" min="1" value=first.get_untracked() on:input=move|ev|first.set(event_target_value(&ev)) /></label>
+                <label class="season-source">"Season guide URL or slug"<input required maxlength="300" list="saved-guides" placeholder="Saved guide or show URL" value=input.get_untracked() on:input=move |ev|input.set(event_target_value(&ev)) /></label>
+                <button class="primary" disabled=move||ui.busy.get()>"Link season"</button>
+            </form>
+        </details>
+    }
+}
+
+#[component]
+fn EpisodeReviews(id: StoredValue<String>, mut reviews: Vec<EpisodeReview>) -> impl IntoView {
+    let ui = expect_context::<Controls>();
+    let confirmed = reviews.iter().filter(|r| r.approved).count();
+    let pending = reviews.len() - confirmed;
+    let group: Vec<_> = reviews
+        .iter()
+        .filter(|r| !r.approved && !r.exception)
+        .map(|r| r.token.clone())
+        .collect();
+    let numbered = reviews
+        .iter()
+        .filter(|r| !r.approved && !r.exception && r.date == r.guide_date)
+        .count();
+    reviews.sort_by_key(|r| (r.approved, r.exception, r.target));
+    view! {
+        <details class="episode-reviews">
+            <summary>{format!("Episode review · {pending} pending · {confirmed} confirmed")}</summary>
+            <p>"Check the Plex and guide entries before confirming. Confirmed episodes use the guide’s classification in collections."</p>
+            {(group.len()>1).then(move || {
+                let kind = if numbered == 0 { "matching titles" } else if numbered == group.len() { "numbered titles" } else { "episodes" };
+                let label=format!("Confirm {} {kind}",group.len());
+                view!{
+                    <button class="primary" disabled=move || ui.busy.get()
+                        on:click=move |_| ui.review(id.get_value(),group.clone(),true)>{label}</button>
+                }
+            })}
+            {reviews.into_iter().map(|r|{
+                let pos=format!("S{:02} E{:02}",r.season,r.number);
+                let action=if r.approved{"Undo"}else{"Confirm"};
+                let description = if r.approved {
+                    "Confirmed"
+                } else if r.exception && r.date == r.guide_date && r.title != r.guide_title && r.title_at.is_none() {
+                    "Different titles · same airdate · review individually"
+                } else if r.exception {
+                    "Review individually"
+                } else if r.date == r.guide_date {
+                    "Matching part number · same airdate"
+                } else {
+                    "Matching title · one day apart"
+                };
+                view!{
+                    <div class="episode-review">
+                        <div>
+                            <small>{description}</small>
+                            {(r.season==0).then(||view!{
+                                <div>"Special · excluded from collections"</div>
+                            })}
+                            {r.title_at.map(|other|view!{
+                                <div>{format!("The Plex title also appears at guide {other}. The airdate matches guide {}.",r.target)}</div>
+                            })}
+                            <div><b>{format!("Plex {pos}")}</b>{format!(" · {} · {}",r.title,r.date)}</div>
+                            <div><b>{format!("Guide {}",r.target)}</b>{format!(" · {} · {} · {}",r.guide_title,r.guide_date,r.kind.label())}</div>
+                        </div>
+                        <button class="secondary" disabled=move || ui.busy.get()
+                            on:click=move |_|ui.review(id.get_value(),vec![r.token.clone()],!r.approved)>
+                            {format!("{action} {pos}")}
+                        </button>
+                    </div>
+                }
+            }).collect_view()}
+        </details>
+    }
 }

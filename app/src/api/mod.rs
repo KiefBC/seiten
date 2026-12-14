@@ -1,9 +1,11 @@
 pub mod anidb;
 pub mod animefillerlist;
 pub mod discovery;
+pub mod identity;
 pub mod library;
 mod matching;
 pub mod plex;
+pub mod resolver;
 mod settings;
 pub mod tautulli;
 
