@@ -74,6 +74,7 @@ pub(super) trait Transport {
 
 pub(super) struct Http<'a> {
     pub client: &'a reqwest::Client,
+    pub tvdb_token: Option<String>,
     pub next: BTreeMap<&'static str, Instant>,
     pub paused: BTreeMap<Provider, Failure>,
 }
@@ -86,6 +87,67 @@ pub(super) fn maze_redirect(url: &str) -> Result<u64> {
         .ok()
         .filter(|n| *n > 0 && n.to_string() == id)
         .ok_or(Failure::Invalid)
+}
+// Exchange an optional key once per sync. Never persist a response or
+// follow an authentication redirect. An explicit bearer takes precedence.
+fn login_token(body: &Value) -> Result<String> {
+    body["data"]["token"]
+        .as_str()
+        .filter(|v| {
+            body["status"] == "success" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_graphic())
+        })
+        .map(str::to_owned)
+        .ok_or(Failure::Auth)
+}
+#[test]
+fn login_requires_a_successful_token_response() {
+    use serde_json::json;
+    assert_eq!(
+        login_token(&json!({"status":"success","data":{"token":"a.b.c"}})).unwrap(),
+        "a.b.c"
+    );
+    for v in [
+        json!({"status":"error","data":{"token":"a.b.c"}}),
+        json!({"status":"success","data":{"token":""}}),
+        json!({"status":"success","data":{"token":"x\ny"}}),
+    ] {
+        assert_eq!(login_token(&v), Err(Failure::Auth));
+    }
+}
+async fn tvdb_login(client: &reqwest::Client) -> Result<String> {
+    let key = std::env::var("SEITEN_TVDB_API_KEY")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(Failure::Auth)?;
+    let mut body = serde_json::json!({"apikey":key});
+    if let Ok(pin) = std::env::var("SEITEN_TVDB_PIN") {
+        if !pin.is_empty() {
+            body["pin"] = Value::String(pin);
+        }
+    }
+    let mut res = client
+        .post("https://api4.thetvdb.com/v4/login")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|_| Failure::Offline)?;
+    if res.status().as_u16() == 429 {
+        return Err(Failure::Throttled);
+    }
+    if res.status().is_server_error() {
+        return Err(Failure::Offline);
+    }
+    if !res.status().is_success() || !crate::api::json_response(&res) {
+        return Err(Failure::Auth);
+    }
+    let mut bytes = Vec::new();
+    while let Some(part) = res.chunk().await.map_err(|_| Failure::Partial)? {
+        if bytes.len() + part.len() > 65536 {
+            return Err(Failure::Invalid);
+        }
+        bytes.extend_from_slice(&part);
+    }
+    login_token(&serde_json::from_slice(&bytes).map_err(|_| Failure::Invalid)?)
 }
 impl Transport for Http<'_> {
     async fn get(&mut self, provider: Provider, path: &str) -> Result<Value> {
@@ -103,11 +165,18 @@ impl Transport for Http<'_> {
             .get(format!("{base}{path}"))
             .timeout(Duration::from_secs(12));
         if let Some(var) = credential {
-            let token = std::env::var(var)
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .ok_or(Failure::Auth)?;
-            req = req.bearer_auth(token);
+            if let Some(token) = std::env::var(var).ok().filter(|s| !s.trim().is_empty()) {
+                req = req.bearer_auth(token);
+            } else if provider == Provider::Tvdb {
+                if self.tvdb_token.is_none() {
+                    self.tvdb_token = Some(tvdb_login(self.client).await.inspect_err(|e| {
+                        self.paused.insert(provider, *e);
+                    })?);
+                }
+                req = req.bearer_auth(self.tvdb_token.as_deref().ok_or(Failure::Auth)?);
+            } else {
+                return Err(Failure::Auth);
+            }
         }
         if let Some(when) = self.next.get(provider.name()) {
             if when.saturating_duration_since(Instant::now()) > Duration::from_secs(2) {
@@ -528,7 +597,21 @@ pub(super) async fn updates(api: &mut impl Transport, since: i64) -> Result<Vec<
                     .ok_or(Failure::Invalid)?;
                 let to = match row["mergeToId"].as_u64() {
                     None | Some(0) if row["mergeToId"].is_null() || row["mergeToId"] == 0 => None,
-                    Some(n) if n > 0 && row["mergeToType"] == kind => Some(n.to_string()),
+                    // V4 uses plural entityType but singular mergeToType for episodes.
+                    Some(n)
+                        if n > 0
+                            && (row["mergeToType"] == kind
+                                || (kind == "episodes" && row["mergeToType"] == "episode")) =>
+                    {
+                        Some(n.to_string())
+                    }
+                    // A movie or a season cannot replace a series. Retain the
+                    // typed delete and never follow a foreign namespace.
+                    Some(n)
+                        if n > 0 && row["mergeToType"].as_str().is_some_and(|s| !s.is_empty()) =>
+                    {
+                        None
+                    }
                     _ => return Err(Failure::Conflict),
                 };
                 events.push(Event {

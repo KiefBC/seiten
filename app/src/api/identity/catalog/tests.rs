@@ -6,6 +6,27 @@ fn item(v: serde_json::Value) -> Item {
     serde_json::from_value(v).unwrap()
 }
 
+#[test]
+fn export_guard_tracks_explicit_editions_without_churning_legacy_digests() {
+    let mut show = item(json!({"ratingKey":"11","title":"Example","year":2002}));
+    let mut episodes = [item(
+        json!({"ratingKey":"42","title":"Pilot","parentIndex":1,"index":1}),
+    )];
+    let previous = fingerprint(&json!(["Example",2002,{"42":["Pilot",1,1,null]},[]]));
+    assert_eq!(Capture::new("2", &show, &episodes).digest, previous);
+    show.edition_title = Some("Extended".into());
+    let changed = Capture::new("2", &show, &episodes).digest;
+    assert_ne!(changed, previous);
+    show.edition_title = None;
+    episodes[0].edition_title = Some("Extended".into());
+    let episode_change = Capture::new("2", &show, &episodes).digest;
+    assert_ne!(episode_change, previous);
+    assert_ne!(episode_change, changed);
+    assert!(!serde_json::to_string(&episodes)
+        .unwrap()
+        .contains("Extended"));
+}
+
 #[tokio::test]
 async fn guid_history_is_scoped_repeatable_and_retains_missing_evidence() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
@@ -249,7 +270,7 @@ async fn tvdb_deletes_require_typed_events_and_never_follow_cross_kind_merges() 
             (
                 "/updates?since=100&type=episodes&action=delete&page=0",
                 Ok(
-                    json!({"status":"success","data":[{"recordId":456,"entityType":"episodes","methodInt":3,"timeStamp":102}],"links":{"next":null}}),
+                    json!({"status":"success","data":[{"recordId":456,"entityType":"episodes","methodInt":3,"timeStamp":102},{"recordId":457,"entityType":"episodes","methodInt":3,"timeStamp":102,"mergeToType":"episode","mergeToId":458}],"links":{"next":null}}),
                 ),
             ),
         ]));
@@ -258,7 +279,10 @@ async fn tvdb_deletes_require_typed_events_and_never_follow_cross_kind_merges() 
     let events = changes("series", 3).await.unwrap();
     assert_eq!(events[0].to.as_deref(), Some("473467"));
     assert!(events[1].to.is_none());
-    assert!(changes("episodes", 3).await.is_err());
+    assert_eq!(events[2].to.as_deref(), Some("458"));
+    let cross = changes("movie", 3).await.unwrap();
+    assert!(cross[0].to.is_none());
+    assert_eq!(cross[2].to.as_deref(), Some("458"));
     assert!(changes("series", 2).await.is_err());
 }
 #[tokio::test]
@@ -313,7 +337,7 @@ async fn v14_upgrade_rolls_back_all_new_tables_and_is_retryable() {
         .await
         .unwrap();
     super::super::initialize(&db).await.unwrap();
-    assert_eq!(entity::identity::check_version(&db).await.unwrap(), 16);
+    assert_eq!(entity::identity::check_version(&db).await.unwrap(), 17);
 }
 
 #[tokio::test]
@@ -519,4 +543,286 @@ async fn simultaneous_conflicting_tombstones_never_pick_the_first_replacement() 
         .try_get_by_index::<i64>(0)
         .unwrap();
     assert_eq!(count, 3);
+}
+
+#[tokio::test]
+async fn provider_review_promotes_a_candidate_only_once_and_undo_restores_the_original() {
+    let (state, show, items) = review_fixture(false).await;
+    let db = state.db.clone();
+    let get = async || {
+        preview(&state, "11")
+            .await
+            .unwrap()
+            .reviews
+            .into_iter()
+            .find(|r| r.title.contains("S01 E01"))
+            .unwrap()
+    };
+    let act = async |r: &crate::IdentityReview, action: &str, id: &str| {
+        review_identity(&state, "11", &r.token, action, id).await
+    };
+    let first = get().await;
+    assert_eq!(review_counts(&db).await.unwrap()["11"], 2);
+    assert!(act(&first, "accept", "66784").await.is_err());
+    act(&first, "dismiss", "").await.unwrap();
+    assert!(act(&first, "accept", "66782").await.is_err());
+    assert_eq!(review_counts(&db).await.unwrap()["11"], 1);
+    act(&get().await, "restore", "").await.unwrap();
+    let ready = get().await;
+    db.execute_unprepared("CREATE TRIGGER fail_event BEFORE INSERT ON provider_review_event BEGIN SELECT RAISE(ABORT,'simulated'); END").await.unwrap();
+    assert!(act(&ready, "accept", "66782").await.is_err());
+    db.execute_unprepared("DROP TRIGGER fail_event")
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(
+        act(&ready, "accept", "66782"),
+        act(&ready, "accept", "66782")
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let tx = db.begin().await.unwrap();
+    super::super::sync_library(&tx, "server", &[])
+        .await
+        .unwrap();
+    Capture::new("a", &show, &items)
+        .save(&tx, "server")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let count = async || {
+        db.query_one_raw(sql("SELECT count(*) FROM current_identity i JOIN decision_part d ON i.decision_id=d.decision_id JOIN provider_candidate c ON c.candidate_id=d.story_episode_id",[])).await.unwrap().unwrap().try_get_by_index::<i64>(0).unwrap()
+    };
+    assert_eq!(count().await, 1);
+    assert_eq!(get().await.accepted.as_deref(), Some("66782"));
+    act(&get().await, "undo", "").await.unwrap();
+    assert_eq!(count().await, 0);
+    assert!(act(&ready, "accept", "66782").await.is_err());
+    act(&get().await, "accept", "66782").await.unwrap();
+    assert_eq!(count().await, 1);
+    let mut changed = show;
+    changed.guids =
+        serde_json::from_value(json!([{"id":"tvdb://76168"},{"id":"tvdb://284131"}])).unwrap();
+    let tx = db.begin().await.unwrap();
+    Capture::new("a", &changed, &items)
+        .save(&tx, "server")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(count().await, 0);
+    assert!(get().await.stale);
+    let pick = preview(&state, "11")
+        .await
+        .unwrap()
+        .reviews
+        .into_iter()
+        .find(|r| r.title == "Series · tvdb")
+        .unwrap();
+    assert_eq!(pick.choices.len(), 2);
+    assert!(act(&pick, "accept", "https://invalid.example")
+        .await
+        .is_err());
+    act(&pick, "accept", "76168").await.unwrap();
+    let snapshot: String = db
+        .query_one_raw(sql("SELECT snapshot_id FROM provider_head", []))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index(0)
+        .unwrap();
+    let series = Series::read(&db, &snapshot).await.unwrap().unwrap();
+    assert_eq!(series.unique("tvdb"), Ok(Some("76168")));
+    act(&get().await, "undo", "").await.unwrap();
+    entity::identity::check_integrity(&db).await.unwrap();
+}
+
+async fn review_fixture(strong: bool) -> (crate::AppState, Item, Vec<Item>) {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    super::super::initialize(&db).await.unwrap();
+    let state = crate::AppState::new(
+        leptos::prelude::get_configuration(None)
+            .unwrap()
+            .leptos_options,
+        db.clone(),
+    );
+    let show = item(
+        json!({"title":"Batman: The Animated Series","ratingKey":"11","year":1992,"Guid":[{"id":"tvdb://76168"}]}),
+    );
+    let mut items:Vec<_>=batman().items.into_iter().map(|(key,e)|item(json!({"ratingKey":key,"title":e.title,"parentIndex":1,"index":e.position.unwrap().1,"originallyAvailableAt":e.date}))).collect();
+    if strong {
+        items[1].guids = serde_json::from_value(json!([{"id":"tvmaze://66784"}])).unwrap();
+    }
+    let tx = db.begin().await.unwrap();
+    tx.execute_raw(sql("INSERT INTO plex_shows(rating_key,machine,section,title,year,pinned,episodes,synced_at) VALUES ('11','server','a','Batman: The Animated Series',1992,0,?,'2026-01-01T00:00:00Z')",[serde_json::to_string(&items).unwrap().into()])).await.unwrap();
+    super::super::sync_library(&tx, "server", &[])
+        .await
+        .unwrap();
+    Capture::new("a", &show, &items)
+        .save(&tx, "server")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    worker::run(&state, &mut maze(), |p| p == Provider::Maze)
+        .await
+        .unwrap();
+
+    (state, show, items)
+}
+
+#[tokio::test]
+async fn automatic_requires_fresh_exact_identifier_title_date_and_order_and_honors_undo() {
+    let (state, _, _) = review_fixture(true).await;
+    let db = &state.db;
+    let snapshot: String = db
+        .query_one_raw(sql("SELECT snapshot_id FROM provider_head", []))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index(0)
+        .unwrap();
+    let run = async || {
+        review::automatic(&state, &snapshot, &BTreeSet::from(["tvmaze"]))
+            .await
+            .unwrap()
+    };
+    let count = async || {
+        db.query_one_raw(sql("SELECT count(*) FROM current_identity c JOIN identity_decision i ON c.decision_id=i.id WHERE i.state='confirmed'",[])).await.unwrap().unwrap().try_get_by_index::<i64>(0).unwrap()
+    };
+    assert_eq!(count().await, 0);
+    review::automatic(&state, &snapshot, &BTreeSet::new())
+        .await
+        .unwrap();
+    assert_eq!(count().await, 0);
+    run().await;
+    assert_eq!(count().await, 1);
+    let row = preview(&state, "11")
+        .await
+        .unwrap()
+        .reviews
+        .into_iter()
+        .find(|r| r.accepted.is_some())
+        .unwrap();
+    assert_eq!(row.accepted.as_deref(), Some("66784"));
+    review_identity(&state, "11", &row.token, "undo", "")
+        .await
+        .unwrap();
+    run().await;
+    assert_eq!(count().await, 0);
+}
+
+#[tokio::test]
+async fn edition_order_conflicts_group_without_losing_episode_evidence() {
+    let (state, _, _) = review_fixture(false).await;
+    state
+        .db
+        .execute_unprepared("UPDATE provider_reference SET basis='order conflict'")
+        .await
+        .unwrap();
+    let get = async || preview(&state, "11").await.unwrap();
+    let before = get().await;
+    assert_eq!(before.reviews.len(), 1);
+    assert!(before.reviews[0].explanation.contains("2 episodes"));
+    assert!(before.reviews[0].choices.is_empty());
+    assert_eq!(
+        before
+            .episodes
+            .iter()
+            .filter(|line| line.contains("order conflict"))
+            .count(),
+        2
+    );
+    review_identity(&state, "11", &before.reviews[0].token, "dismiss", "")
+        .await
+        .unwrap();
+    assert!(get().await.reviews[0].dismissed);
+    state
+        .db
+        .execute_unprepared("UPDATE provider_reference SET number=88")
+        .await
+        .unwrap();
+    assert!(!get().await.reviews[0].dismissed);
+}
+
+#[tokio::test]
+async fn missing_series_ids_allow_local_selection_without_fabricating_episodes() {
+    let (state, mut show, items) = review_fixture(false).await;
+    show.guids.clear();
+    let tx = state.db.begin().await.unwrap();
+    Capture::new("a", &show, &items)
+        .save(&tx, "server")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let before = preview(&state, "11").await.unwrap();
+    let absent = before
+        .reviews
+        .iter()
+        .find(|r| r.title == "Series · tvdb")
+        .unwrap();
+    assert!(absent.explanation.contains("No public series ID"));
+    review_identity(&state, "11", &absent.token, "accept", "76168")
+        .await
+        .unwrap();
+    assert!(preview(&state, "11")
+        .await
+        .unwrap()
+        .reviews
+        .iter()
+        .any(|r| r.accepted.as_deref() == Some("76168")));
+    assert!(state
+        .db
+        .query_one_raw(sql(
+            "SELECT 1 FROM provider_review_event WHERE promoted IS NOT NULL",
+            []
+        ))
+        .await
+        .unwrap()
+        .is_none());
+}
+
+#[tokio::test]
+async fn a_position_alone_needs_explicit_record_verification() {
+    let (state, _, _) = review_fixture(false).await;
+    state
+        .db
+        .execute_unprepared("UPDATE provider_reference SET basis='insufficient evidence'")
+        .await
+        .unwrap();
+    let rows = preview(&state, "11").await.unwrap().reviews;
+    let row = rows.iter().find(|r| r.title.contains("E01")).unwrap();
+    assert!(row.choices.is_empty());
+    assert!(row.manual_episode);
+    let save =
+        async |choice: &str| review_identity(&state, "11", &row.token, "accept", choice).await;
+    assert!(save("66784").await.is_err());
+    save("66782").await.unwrap();
+    assert!(save("66782").await.is_err());
+    assert!(preview(&state, "11")
+        .await
+        .unwrap()
+        .reviews
+        .iter()
+        .any(|r| r.accepted.as_deref() == Some("66782")));
+}
+
+#[tokio::test]
+async fn changing_series_selection_suspends_promotions_from_another_edition() {
+    let (state, _, _) = review_fixture(false).await;
+    let get = async || preview(&state, "11").await.unwrap().reviews;
+    let episode = get()
+        .await
+        .into_iter()
+        .find(|r| r.title.contains("E01"))
+        .unwrap();
+    review_identity(&state, "11", &episode.token, "accept", "66782")
+        .await
+        .unwrap();
+    state.db.execute_unprepared("INSERT INTO plex_guid(snapshot_id,entry_id,namespace,external_id) SELECT snapshot_id,entry_id,'tvdb','1234' FROM provider_head").await.unwrap();
+    let series = get().await.into_iter().find(|r| r.manual_series).unwrap();
+    review_identity(&state, "11", &series.token, "accept", "1234")
+        .await
+        .unwrap();
+    assert!(get()
+        .await
+        .iter()
+        .any(|r| r.stale && r.accepted.as_deref() == Some("66782")));
+    assert!(state.db.query_one_raw(sql("SELECT 1 FROM current_identity c JOIN identity_decision d ON d.id=c.decision_id WHERE d.reason='provider_review'",[])).await.unwrap().is_none());
 }

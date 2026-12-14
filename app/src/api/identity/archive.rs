@@ -105,7 +105,7 @@ pub(super) async fn freeze(tx: &DatabaseTransaction, version: i64) -> Result<(),
             .map(Vec::as_slice)
             .unwrap_or_default();
         let routes = links.remove(&show.rating_key).unwrap_or_default();
-        let episodes = routes.classify(&items, primary);
+        let episodes = routes.classify_historical(&items, primary);
         let mut saved = HashMap::new();
         for (item, ep) in items.iter().zip(&episodes) {
             let review = ep.label_review.as_ref();

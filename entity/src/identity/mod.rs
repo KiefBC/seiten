@@ -22,7 +22,12 @@ pub const LABELS: &str = include_str!("013_episode_labels.sql");
 pub const ARCHIVE: &str = include_str!("014_legacy_archive.sql");
 pub const CATALOG: &str = include_str!("015_provider_identity.sql");
 pub const CLASSIFICATION: &str = include_str!("016_classification_evidence.sql");
-pub const LATEST: i64 = 16;
+pub const REVIEWS: &str = concat!(
+    include_str!("017_identity_reviews.sql"),
+    "\n",
+    include_str!("017_classification_reviews.sql")
+);
+pub const LATEST: i64 = 17;
 
 fn sql(text: &str) -> Statement {
     Statement::from_string(DbBackend::Sqlite, text)
@@ -111,6 +116,8 @@ async fn verify(db: &DatabaseConnection, path: &Path) -> Result<(), DbErr> {
         "classification_scope",
         "label_notice",
         "label_action",
+        "classification_decision",
+        "provider_review_event",
         "provider_candidate",
         "provider_reference",
         "provider_check",

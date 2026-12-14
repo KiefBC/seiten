@@ -24,6 +24,13 @@ struct Evidence {
     number: i32,
     tvdb: Option<String>,
     tmdb: Option<String>,
+    identity_id: String,
+    baseline: Option<String>,
+    accepted_id: Option<i64>,
+    accepted_source: Option<String>,
+    accepted_scope: Option<String>,
+    accepted_origin: Option<String>,
+    accepted_evidence: Option<String>,
     saved: Option<String>,
     saved_story: Option<String>,
     scoped: bool,
@@ -97,7 +104,17 @@ impl Evidence {
             && self.story.is_some()
             && ep.season == Some(self.season)
             && ep.number == Some(self.number);
+        let accepted = if valid {
+            self.baseline.as_deref().and_then(kind).map(|label| {
+                ep.kind = label;
+                self.accepted_origin.clone().unwrap_or_default()
+            })
+        } else {
+            None
+        };
         let mut review = LabelReview {
+            accepted_evidence: accepted.as_ref().and(self.accepted_evidence.clone()),
+            accepted,
             preview: None,
             dismissed: false,
             undo: self.scoped && self.saved_story == self.story,
@@ -129,6 +146,8 @@ impl Evidence {
                 .is_some_and(|(_, issue, hidden)| *hidden && *issue == self.issue(&review));
             review.token = Some(digest((
                 &fingerprint,
+                &self.identity_id,
+                self.accepted_id,
                 self.generation,
                 &self.proof,
                 &self.notice,
@@ -162,7 +181,7 @@ impl Labels {
         let mut claims = self
             .0
             .values()
-            .filter(|e| e.kind.is_some() && e.tvdb.is_some())
+            .filter(|e| (e.kind.is_some() || e.baseline.is_some()) && e.tvdb.is_some())
             .peekable();
         if claims.peek().is_none() {
             return true;
@@ -214,6 +233,9 @@ pub(super) async fn load(
         CASE WHEN d.state='confirmed' AND (d.reason NOT IN ('plex_episode_guid','reviewed_file_title') OR b.active=1)
             AND NOT EXISTS(SELECT 1 FROM decision_part x WHERE x.decision_id=d.id AND x.sequence>1)
             THEN p.story_episode_id END story,
+        d.id identity_id,cd.kind baseline,cd.id accepted_id,cd.scope_id accepted_scope,
+        cd.source_episode_id accepted_source,cd.action accepted_origin,
+        ac.slug || ' · #' || ax.absolute || ' · ' || ax.raw_label || ' · checked ' || ac.checked_date accepted_evidence,
         l.evidence saved,l.story_episode_id saved_story,la.label_id IS NOT NULL scoped,l.kind,coalesce(l.id,0) generation,r.conflict dispute
         FROM plex_shows h JOIN source_entry e ON e.provider='plex' AND e.instance=h.machine
             AND e.library=h.section AND e.external_key=h.rating_key AND h.title=e.title AND h.year IS e.edition_year
@@ -225,6 +247,9 @@ pub(super) async fn load(
         LEFT JOIN decision_part p ON p.decision_id=d.id AND p.sequence=1
         LEFT JOIN episode_binding b ON b.source_episode_id=s.id AND b.active=1
             AND b.season=CAST(pos.season_key AS INTEGER) AND b.number=pos.number AND b.story_episode_id=p.story_episode_id
+        LEFT JOIN classification_decision cd ON cd.id=(SELECT max(c.id) FROM classification_decision c WHERE c.story_episode_id=p.story_episode_id)
+        LEFT JOIN classification_scope ac ON ac.id=cd.scope_id
+        LEFT JOIN classification_evidence ax ON ax.scope_id=ac.id AND ax.source_episode_id=cd.source_episode_id
         LEFT JOIN episode_label l ON l.id=coalesce(
             (SELECT max(el.id) FROM episode_label el JOIN label_action a ON a.label_id=el.id
               WHERE el.story_episode_id=p.story_episode_id),
@@ -234,7 +259,7 @@ pub(super) async fn load(
             AND a.title=h.title AND a.edition_year=h.year AND a.tvdb=b.tvdb
         LEFT JOIN legacy_record r ON r.tvdb=a.tvdb AND r.season=b.season AND r.number=b.number
             AND r.edition_year=h.year
-        WHERE h.rating_key=? OR (? IS NULL AND (l.kind IS NOT NULL OR r.conflict IS NOT NULL OR d.reason='reviewed_file_title' OR ?))";
+        WHERE h.rating_key=? OR (? IS NULL AND (cd.kind IS NOT NULL OR l.kind IS NOT NULL OR r.conflict IS NOT NULL OR d.reason='reviewed_file_title' OR ?))";
     for row in db
         .query_all_raw(sql(
             query,
@@ -247,6 +272,7 @@ pub(super) async fn load(
         e.notice = e.story.as_ref().and_then(|k| notices.get(k)).cloned();
         if only.is_none()
             && e.proof.is_none()
+            && e.baseline.is_none()
             && e.kind.is_none()
             && e.dispute.is_none()
             && e.reason != "reviewed_file_title"
@@ -296,6 +322,49 @@ pub(in crate::api) async fn save(
     let Some(story) = e.story.as_deref() else {
         return Err(stale);
     };
+    if matches!(choice, "Accept" | "Withdraw") {
+        let (scope, source, action, label) = match choice {
+            "Accept" if review.can_accept() => {
+                let scope = e
+                    .proof
+                    .as_ref()
+                    .and_then(|p| p.scope.as_deref())
+                    .ok_or(Error("Missing provider revision."))?;
+                let proposed = review
+                    .preview
+                    .as_ref()
+                    .and_then(|p| p.proposed)
+                    .ok_or(Error("Missing provider label."))?;
+                (
+                    scope,
+                    e.source.as_str(),
+                    "accept",
+                    Some(format!("{proposed:?}")),
+                )
+            }
+            "Withdraw" if review.accepted.is_some() && review.manual.is_none() => (
+                e.accepted_scope
+                    .as_deref()
+                    .ok_or(Error("Missing accepted evidence."))?,
+                e.accepted_source
+                    .as_deref()
+                    .ok_or(Error("Missing accepted episode."))?,
+                "withdraw",
+                None,
+            ),
+            _ => return Err(stale),
+        };
+        let inserted=tx.execute_raw(sql(
+            "INSERT INTO classification_decision(story_episode_id,scope_id,source_episode_id,action,kind)
+             SELECT story_episode_id,scope_id,source_episode_id,?,? FROM classification_evidence
+             WHERE scope_id=? AND source_episode_id=? AND story_episode_id=?",
+            [action.into(),label.into(),scope.into(),source.into(),story.into()]
+        )).await?;
+        if inserted.rows_affected() != 1 {
+            return Err(stale);
+        }
+        return Ok(());
+    }
     if matches!(choice, "Dismiss" | "Restore") {
         if review.dismissed != (choice == "Restore")
             || (review.conflict.is_none()

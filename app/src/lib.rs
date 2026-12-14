@@ -154,6 +154,23 @@ async fn get_show_info(id: String) -> Result<ShowInfo, ServerFnError> {
 }
 
 #[server]
+async fn review_provider_identity(
+    id: String,
+    token: String,
+    action: String,
+    choice: String,
+) -> Result<String, ServerFnError> {
+    Ok(api::identity::catalog::review_identity(
+        &expect_context::<AppState>(),
+        &id,
+        &token,
+        &action,
+        &choice,
+    )
+    .await?)
+}
+
+#[server]
 async fn get_provider_identity(id: String) -> Result<IdentityPreview, ServerFnError> {
     Ok(api::identity::catalog::preview(&expect_context::<AppState>(), &id).await?)
 }
@@ -183,6 +200,11 @@ async fn link_saved_guide(input: String, show: String) -> Result<String, ServerF
 #[server]
 async fn link_anidb(id: String, slug: String, aid: i32) -> Result<String, ServerFnError> {
     Ok(api::library::link_anidb(&expect_context::<AppState>(), &id, &slug, aid).await?)
+}
+
+#[server]
+async fn approve_episode_labels(id: String, tokens: Vec<String>) -> Result<String, ServerFnError> {
+    Ok(api::library::approve_labels(&expect_context::<AppState>(), &id, tokens).await?)
 }
 
 #[server]

@@ -1,5 +1,5 @@
-//! Shadow evidence only. These tables have no authority over accepted stories,
-//! local labels, guide positions or collection membership.
+//! Observations are distinct from accepted stories. Only the reviewed
+//! decision path can promote a candidate, without modifying a guide or label.
 use super::{store::sql, Item};
 use sea_orm::{ConnectionTrait, DatabaseTransaction, DbErr};
 use sha2::{Digest, Sha256};
@@ -57,7 +57,7 @@ fn ids(item: &Item, kind: &str) -> Ids {
 pub(in crate::api) struct Capture {
     section: String,
     key: String,
-    digest: String,
+    pub(in crate::api) digest: String,
     claims: Vec<(Option<String>, String, String)>,
 }
 impl Capture {
@@ -67,7 +67,15 @@ impl Capture {
             claims.push((None, ns, id));
         }
         let mut positions = BTreeMap::new();
+        let mut editions = BTreeMap::new();
         for item in items {
+            if let Some(edition) = item
+                .edition_title
+                .as_deref()
+                .filter(|v| !v.trim().is_empty())
+            {
+                editions.insert(&item.rating_key, edition);
+            }
             positions.insert(
                 &item.rating_key,
                 (
@@ -82,7 +90,18 @@ impl Capture {
             }
         }
         claims.sort();
-        let digest = fingerprint(&(&show.title, show.year, &positions, &claims));
+        // Older captures omitted editionTitle. Preserve them for untagged
+        // inventory. Explicit edition changes must invalidate an export.
+        let edition = show
+            .edition_title
+            .as_deref()
+            .filter(|v| !v.trim().is_empty());
+        let identity = (&show.title, show.year, &positions, &claims);
+        let digest = if edition.is_none() && editions.is_empty() {
+            fingerprint(&identity)
+        } else {
+            fingerprint(&(identity, edition, editions))
+        };
         Self {
             section: section.into(),
             key: show.rating_key.clone(),
@@ -134,19 +153,21 @@ impl Capture {
         tx.execute_raw(sql(
             "INSERT INTO provider_head(entry_id,snapshot_id) VALUES(?,?)
             ON CONFLICT(entry_id) DO UPDATE SET snapshot_id=excluded.snapshot_id",
-            [entry.into(), snapshot.into()],
+            [entry.as_str().into(), snapshot.as_str().into()],
         ))
         .await?;
-        Ok(())
+        review::revalidate(tx, &entry, &snapshot).await
     }
 }
 
 mod compare;
 mod preview;
 mod remote;
+mod review;
 mod worker;
 use compare::{Report, Series};
 pub use preview::preview;
 use remote::{Changes, Failure, Provider, Transport};
+pub use review::{review_counts, review_identity};
 pub(in crate::api) use worker::schedule;
 pub(in crate::api) mod filler;

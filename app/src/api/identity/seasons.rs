@@ -226,8 +226,16 @@ pub(super) async fn targets(
     Ok(routes)
 }
 
+struct Story {
+    season: i32,
+    number: i32,
+    primary: Option<i32>,
+    reviewed: bool,
+}
+
 #[derive(Default)]
 pub(in crate::api) struct Links {
+    stories: HashMap<String, Story>,
     pub(super) labels: super::labels::Labels,
     pub(super) supplemental: super::supplemental::Coverage,
     pub guides: Vec<SeasonGuide>,
@@ -247,6 +255,38 @@ impl Links {
     }
 
     pub fn classify(&self, items: &[Item], primary: &[Episode]) -> Vec<Episode> {
+        let mut episodes = self.automatic(items, primary);
+        // A guide position can suggest a label but cannot identify the story.
+        // An independent provider confirmation alone grants no guide position.
+        for (item, ep) in items.iter().zip(&mut episodes) {
+            let valid = self.stories.get(&item.rating_key).is_some_and(|story| {
+                item.parent_index == Some(story.season)
+                    && item.index == Some(story.number)
+                    && (ep.absolute.is_none()
+                        || if story.reviewed {
+                            self.confirmed
+                                .get(&item.rating_key)
+                                .is_some_and(|(n, _)| ep.absolute == Some(*n))
+                        } else {
+                            ep.absolute == story.primary
+                        })
+            });
+            if !valid {
+                ep.kind = EpisodeType::Unknown;
+                ep.absolute = None;
+                ep.classification_source = None;
+                ep.airdate = item.originally_available_at;
+                ep.minutes = item.duration.map(|ms| (ms / 60000) as i32);
+                ep.title.clone_from(&item.title);
+            }
+        }
+        self.labels.apply(items, &mut episodes);
+        episodes
+    }
+
+    // v13 history must reflect the pre-migration display, including labels
+    // that would no longer be safe to export.
+    pub(super) fn classify_historical(&self, items: &[Item], primary: &[Episode]) -> Vec<Episode> {
         let mut episodes = self.automatic(items, primary);
         self.labels.apply(items, &mut episodes);
         episodes
@@ -312,6 +352,69 @@ pub(in crate::api) async fn for_show(db: &impl ConnectionTrait, id: &str) -> Res
         .unwrap_or_default())
 }
 
+async fn load_stories(
+    db: &impl ConnectionTrait,
+    shows: &mut HashMap<String, Links>,
+    only: Option<&str>,
+) -> Result<(), DbErr> {
+    // Read-only audits can inspect pre-binding databases before migration.
+    if db
+        .query_one_raw(sql(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='episode_binding'",
+            [],
+        ))
+        .await?
+        .is_none()
+    {
+        return Ok(());
+    }
+    let query = "WITH guide AS (
+             SELECT other.story_episode_id, ge.external_key, MAX(gp.number) absolute
+             FROM decision_part other JOIN current_identity target ON target.decision_id=other.decision_id
+             JOIN identity_decision gd ON gd.id=target.decision_id AND gd.state='confirmed'
+             JOIN source_episode g ON g.id=target.source_episode_id AND g.available=1
+             JOIN source_entry ge ON ge.id=g.entry_id AND ge.provider='animefillerlist'
+             JOIN episode_position gp ON gp.source_episode_id=g.id AND gp.ordering='absolute'
+             WHERE (? IS NULL OR ge.external_key=(SELECT slug FROM plex_shows WHERE rating_key=?))
+             GROUP BY other.story_episode_id, ge.external_key HAVING COUNT(*)=1)
+        SELECT h.rating_key, s.source_key, CAST(pos.season_key AS INTEGER), pos.number,
+            d.reason IN ('season_guide','episode_review'), guide.absolute
+        FROM plex_shows h JOIN source_entry e ON e.provider='plex' AND e.instance=h.machine
+            AND e.library=h.section AND e.external_key=h.rating_key AND h.title=e.title AND h.year IS e.edition_year
+        JOIN source_episode s ON s.entry_id=e.id AND s.available=1 AND s.key_kind='rating_key'
+        JOIN episode_position pos ON pos.source_episode_id=s.id AND pos.ordering='plex'
+        JOIN current_identity i ON i.source_episode_id=s.id
+        JOIN identity_decision d ON d.id=i.decision_id AND d.source_episode_id=s.id AND d.state='confirmed'
+        JOIN decision_part p ON p.decision_id=d.id AND p.sequence=1
+        LEFT JOIN guide ON guide.story_episode_id=p.story_episode_id AND guide.external_key=h.slug
+        LEFT JOIN episode_binding b ON b.source_episode_id=s.id AND b.active=1
+            AND b.season=CAST(pos.season_key AS INTEGER) AND b.number=pos.number AND b.story_episode_id=p.story_episode_id
+        WHERE (? IS NULL OR h.rating_key=?) AND (d.reason NOT IN ('plex_episode_guid','reviewed_file_title') OR b.active=1)
+            AND NOT EXISTS(SELECT 1 FROM decision_part x WHERE x.decision_id=d.id AND x.sequence>1)";
+    for row in db
+        .query_all_raw(sql(
+            query,
+            [only.into(), only.into(), only.into(), only.into()],
+        ))
+        .await?
+    {
+        shows
+            .entry(row.try_get_by_index(0)?)
+            .or_default()
+            .stories
+            .insert(
+                row.try_get_by_index(1)?,
+                Story {
+                    season: row.try_get_by_index(2)?,
+                    number: row.try_get_by_index(3)?,
+                    reviewed: row.try_get_by_index(4)?,
+                    primary: row.try_get_by_index(5)?,
+                },
+            );
+    }
+    Ok(())
+}
+
 async fn scoped(
     db: &impl ConnectionTrait,
     catalog: Option<&super::automatic::Catalog>,
@@ -337,6 +440,7 @@ async fn scoped(
                 last: r.try_get_by_index(5)?,
             });
     }
+    load_stories(db, &mut shows, only).await?;
     super::reviews::load(db, &mut shows, catalog, only).await?;
     super::supplemental::load(db, &mut shows, only).await?;
     super::labels::load(db, &mut shows, only).await?;
@@ -387,4 +491,96 @@ pub(in crate::api) fn suggestion(
         && normalize_title(&show.title) == "bleach"
         && items.iter().any(|i| i.parent_index == Some(17)))
     .then(|| (17, TYBW.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn export_guard_preserves_v13_history_and_only_exports_confirmed_stories() {
+        use crate::api::{identity::initialize, library};
+        use sea_orm::{Database, EntityTrait};
+
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.get_schema_registry("entity::*").sync(&db).await.unwrap();
+        db.execute_unprepared(r#"
+            INSERT INTO series(id,slug,title) VALUES(randomblob(16),'example','Example');
+            INSERT INTO episodes(id,show_id,episode_num,episode_type,title,airdate)
+              SELECT randomblob(16),id,1,'mixed','First','2000-01-01' FROM series;
+            INSERT INTO episodes(id,show_id,episode_num,episode_type,title,airdate)
+              SELECT randomblob(16),id,2,'canon','Second',NULL FROM series;
+            INSERT INTO plex_shows(rating_key,machine,section,title,year,slug,pinned,episodes,synced_at)
+            VALUES ('11','server','2','Example',2000,'example',false,
+              '[{"ratingKey":"101","parentIndex":1,"index":1,"title":"First","originallyAvailableAt":"2000-01-01"},
+                {"ratingKey":"102","parentIndex":1,"index":2,"title":"Second"}]',
+              '2024-02-01T00:00:00Z');
+        "#).await.unwrap();
+        initialize(&db).await.unwrap();
+        db.execute_unprepared(concat!(include_str!("tests/drop_catalog.sql"),
+            "DROP TABLE legacy_episode; DROP TABLE legacy_record; DELETE FROM identity_migration WHERE version>=14"))
+            .await.unwrap();
+        initialize(&db).await.unwrap();
+        let rows = db.query_all_raw(sql(
+            "SELECT a.effective FROM legacy_episode a JOIN source_episode s ON s.id=a.source_episode_id
+             ORDER BY s.source_key", [])).await.unwrap();
+        let history = rows
+            .iter()
+            .map(|r| r.try_get_by_index::<String>(0).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(history, ["Mixed", "Canon"]);
+        let show = plex_show::Entity::find_by_id("11")
+            .one(&db)
+            .await
+            .unwrap()
+            .unwrap();
+        let items: Vec<Item> = serde_json::from_str(&show.episodes).unwrap();
+        let guide = library::episodes(&db, show.slug.as_deref()).await.unwrap();
+        for routes in [
+            load(&db).await.unwrap().remove("11").unwrap(),
+            for_show(&db, "11").await.unwrap(),
+        ] {
+            let rows = routes.classify(&items, &guide);
+            assert_eq!(rows[0].kind, EpisodeType::Mixed);
+            assert!(rows[0].kind.collection_eligible(rows[0].season));
+            assert_eq!(rows[1].kind, EpisodeType::Unknown);
+            assert_eq!(rows[1].absolute, None);
+        }
+    }
+
+    #[test]
+    fn export_guard_withholds_unconfirmed_positional_matches() {
+        let items = [Item {
+            rating_key: "101".into(),
+            parent_index: Some(1),
+            index: Some(1),
+            title: "Pilot".into(),
+            ..Default::default()
+        }];
+        let mut guide = matching::classify(&items, &[]);
+        guide[0].absolute = Some(1);
+        guide[0].kind = EpisodeType::Mixed;
+        let mut links = Links::default();
+        assert_eq!(
+            links.classify_historical(&items, &guide)[0].kind,
+            EpisodeType::Mixed
+        );
+        let episode = &links.classify(&items, &guide)[0];
+        assert_eq!(episode.kind, EpisodeType::Unknown);
+        assert_eq!(episode.absolute, None);
+        links.stories.insert(
+            "101".into(),
+            Story {
+                season: 1,
+                number: 1,
+                primary: None,
+                reviewed: false,
+            },
+        );
+        assert_eq!(links.classify(&items, &guide)[0].kind, EpisodeType::Unknown);
+        links.stories.get_mut("101").unwrap().primary = Some(1);
+        assert_eq!(links.classify(&items, &guide)[0].kind, EpisodeType::Mixed);
+        links.stories.get_mut("101").unwrap().number = 2;
+        assert_eq!(links.classify(&items, &guide)[0].kind, EpisodeType::Unknown);
+    }
 }

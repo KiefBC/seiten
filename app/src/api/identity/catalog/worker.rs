@@ -20,22 +20,23 @@ pub(in crate::api) fn schedule(state: AppState) {
         let mut guard = state.provider_gate.lock().await;
         let mut api = remote::Http {
             client: &state.http,
+            tvdb_token: None,
             next: std::mem::take(&mut *guard),
             paused: Default::default(),
         };
-        if Provider::FillerLists.enabled()
-            && filler::run(&state, &mut api, Provider::Maze.enabled())
-                .await
-                .is_err()
-        {
-            eprintln!("Classification preview incomplete. Saved labels unchanged.")
-        }
         if [Provider::Maze, Provider::Tvdb, Provider::Tmdb]
             .into_iter()
             .any(Provider::enabled)
             && run(&state, &mut api, Provider::enabled).await.is_err()
         {
             eprintln!("Identity preview incomplete. Saved decisions unchanged.")
+        }
+        if Provider::FillerLists.enabled()
+            && filler::run(&state, &mut api, Provider::Maze.enabled())
+                .await
+                .is_err()
+        {
+            eprintln!("Classification preview incomplete. Saved labels unchanged.")
         }
         *guard = api.next;
     });
@@ -121,6 +122,7 @@ async fn relevant(
         "SELECT CASE WHEN source_episode_id IS NULL THEN 'series' ELSE 'episodes' END,external_id
              FROM plex_guid WHERE namespace='tvdb'
          UNION SELECT kind,replacement FROM provider_change WHERE namespace='tvdb' AND replacement IS NOT NULL
+         UNION SELECT CASE WHEN subject='series' THEN 'series' ELSE 'episodes' END, external_id FROM provider_review_event WHERE namespace='tvdb' AND external_id IS NOT NULL
          UNION SELECT 'episodes',tvdb FROM episode_binding
          UNION SELECT 'series',CAST(j.value AS TEXT) FROM legacy_record r
              JOIN legacy_episode a ON a.tvdb=r.tvdb JOIN json_each(r.filename,'$.aliases') j WHERE r.filename IS NOT NULL",
@@ -175,12 +177,15 @@ pub(super) async fn run(
         let series = Series::read(&tx, &id).await?;
         tx.commit().await?;
         let Some(series) = series else { continue };
+        let mut refreshed = BTreeSet::new();
         for provider in [Provider::Tvdb, Provider::Maze, Provider::Tmdb] {
             if !enabled(provider) {
                 continue;
             }
             if state.db.query_one_raw(sql(
-                "SELECT 1 FROM provider_check WHERE snapshot_id=? AND provider=? AND checked_at>? LIMIT 1",
+                "SELECT 1 FROM provider_check c WHERE snapshot_id=? AND provider=? AND checked_at>?
+                 AND NOT EXISTS(SELECT 1 FROM provider_review_event ev WHERE ev.snapshot_id=c.snapshot_id
+                    AND ev.action IN ('accept','automatic','undo') AND unixepoch(ev.decided_at)>=c.checked_at) LIMIT 1",
                 [id.as_str().into(),
                    provider.name().into(),
                    (Utc::now().timestamp()-3600).into(),],
@@ -192,7 +197,16 @@ pub(super) async fn run(
             .await
             .unwrap_or(Err(Failure::Offline))
             .map(|list| series.compare(provider, &list, &changes));
+            if output.is_ok() {
+                refreshed.insert(provider.name());
+            }
             publish(state, &series, provider, output).await?;
+        }
+        if std::env::var("SEITEN_AUTO_IDENTITY").as_deref() == Ok("1")
+            && !refreshed.is_empty()
+            && review::automatic(state, &id, &refreshed).await.is_err()
+        {
+            eprintln!("Could not confirm provider candidates. Saved identities unchanged.")
         }
     }
     Ok(())
@@ -209,13 +223,13 @@ pub(super) async fn publish(
     let Some(current) = Series::read(&tx, &series.snapshot).await? else {
         return Ok(());
     };
-    if current.items.len() != series.items.len()
+    if current.selected != series.selected
+        || current.items.len() != series.items.len()
         || current.year != series.year
         || series.items.iter().any(|(id, i)| {
-            current
-                .items
-                .get(id)
-                .is_none_or(|j| i.decision != j.decision || i.blocked != j.blocked)
+            current.items.get(id).is_none_or(|j| {
+                i.decision != j.decision || i.blocked != j.blocked || i.selected != j.selected
+            })
         })
     {
         return Ok(());
@@ -246,7 +260,9 @@ pub(super) async fn publish(
                 r.story.is_none()
                     && matches!(
                         r.basis.as_str(),
-                        "identifier and position" | "title and position"
+                        "identifier and position"
+                            | "title and position"
+                            | "identifier, title, date and position"
                     )
             })
             .map(|r| {

@@ -67,6 +67,10 @@ pub(super) struct Tag {
 #[serde(rename_all = "camelCase")]
 pub(super) struct Item {
     pub rating_key: String,
+    #[serde(default, rename = "librarySectionID", skip_serializing)]
+    pub section_id: Value,
+    #[serde(default, skip_serializing)]
+    pub grandparent_rating_key: Value,
     #[serde(skip_serializing)]
     pub guid: Option<String>,
     #[serde(rename = "type", skip_serializing)]
@@ -108,7 +112,8 @@ impl Item {
     }
 
     fn is_episode_collection(&self) -> bool {
-        self.subtype.as_deref().is_none_or(|t| t == "episode")
+        self.media_type.as_deref().is_none_or(|t| t == "collection")
+            && self.subtype.as_deref().is_none_or(|t| t == "episode")
             && (self.smart.is_null() || self.smart == false || self.smart == 0 || self.smart == "0")
     }
 }
@@ -422,7 +427,13 @@ impl Plex {
             )
             .await?;
             // A series can move between Plex libraries after the last sync.
-            if !page.section_id.is_null() && number(&page.section_id) != Some(section_id) {
+            if (!page.section_id.is_null() && number(&page.section_id) != Some(section_id))
+                || page
+                    .items
+                    .iter()
+                    .flatten()
+                    .any(|i| !i.section_id.is_null() && number(&i.section_id) != Some(section_id))
+            {
                 return Err(Error(
                     "The Plex library has changed. Sync your library first.",
                 ));
@@ -487,10 +498,11 @@ impl Plex {
                 section,
             )
             .await?;
-        if items
-            .iter()
-            .any(|item| item.media_type.as_deref().is_some_and(|k| k != "episode"))
-        {
+        if items.iter().any(|item| {
+            item.media_type.as_deref().is_some_and(|k| k != "episode")
+                || (!item.grandparent_rating_key.is_null()
+                    && number(&item.grandparent_rating_key) != id.parse().ok())
+        }) {
             return Err(INVALID);
         }
         Ok(items)
@@ -527,9 +539,10 @@ impl Plex {
         // Plex may sort a collection differently from the order it was sent.
         // items() has already rejected repeated keys across all pages.
         Ok(members.len() == expected.len()
-            && members
-                .iter()
-                .all(|i| expected.contains(i.rating_key.as_str())))
+            && members.iter().all(|i| {
+                i.media_type.as_deref().is_none_or(|t| t == "episode")
+                    && expected.contains(i.rating_key.as_str())
+            }))
     }
 
     pub async fn create_collection(
@@ -588,8 +601,18 @@ impl Plex {
                 chunk.join(",")
             )
         };
+        const PARTIAL: Error = Error(
+            "Plex may have saved an incomplete collection. Check its episodes in Plex before retrying.",
+        );
+        let section_id: u64 = section.parse().map_err(|_| INVALID)?;
+        if self.machine().await? != machine {
+            return Err(Error(
+                "The Plex server has changed. Sync your library first.",
+            ));
+        }
         let mut chunks = keys.chunks(100);
-        let seed = uri(chunks.next().ok_or(INVALID)?);
+        let first = chunks.next().ok_or(INVALID)?;
+        let seed = uri(first);
         let result = Self::json(self.request(Method::POST, "/library/collections").query(&[
             ("sectionId", section),
             ("type", "4"), // Plex episode, not the entire series.
@@ -597,27 +620,45 @@ impl Plex {
             ("title", &title),
             ("uri", &seed),
         ]))
-        .await?;
-        const PARTIAL: Error = Error(
-            "Plex may have saved an incomplete collection. Check its episodes in Plex before retrying.",
-        );
+        .await
+        .map_err(|_| PARTIAL)?;
         let Some([created]) = result.items.as_deref() else {
             return Err(PARTIAL);
         };
         let id = &created.rating_key;
         if !numeric(id)
+            || expected.contains(id.as_str())
             || !created.is_episode_collection()
+            || (!created.title.is_empty() && created.title != title)
+            || result.offset.is_some_and(|n| n != 0)
+            || result.size.is_some_and(|n| n != 1)
+            || result.total_size.is_some_and(|n| n != 1)
+            || [&result.section_id, &created.section_id]
+                .iter()
+                .any(|v| !v.is_null() && number(v) != Some(section_id))
             || collections.iter().any(|c| c.rating_key == *id)
         {
             return Err(PARTIAL);
         }
+        // Plex does not provide a transaction. Never append to an unverified
+        // collection or continue after a missing batch or concurrent user edit.
+        let mut written: HashSet<_> = first.iter().copied().collect();
         for group in chunks {
+            if !self
+                .collection_matches(section, id, &written)
+                .await
+                .map_err(|_| PARTIAL)?
+                || self.machine().await.map_err(|_| PARTIAL)? != machine
+            {
+                return Err(PARTIAL);
+            }
             Self::send(
                 self.request(Method::PUT, &format!("/library/collections/{id}/items"))
                     .query(&[("uri", uri(group))]),
             )
             .await
             .map_err(|_| PARTIAL)?;
+            written.extend(group.iter().copied());
         }
         if !self
             .collection_matches(section, id, &expected)
@@ -678,6 +719,15 @@ pub async fn poster(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_guard_refuses_the_wrong_resource_type() {
+        let movie = Item {
+            media_type: Some("movie".into()),
+            ..Default::default()
+        };
+        assert!(!movie.is_episode_collection());
+    }
 
     #[test]
     fn media_retains_versions_parts_and_streams_but_not_paths_or_keys() {

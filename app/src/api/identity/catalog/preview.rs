@@ -84,6 +84,11 @@ pub async fn preview(state: &AppState, key: &str) -> crate::api::Result<Identity
         }
     }
     let changes = worker::saved_changes(&tx).await?;
+    out.reviews = review::list(&tx, &series, &changes)
+        .await?
+        .into_iter()
+        .map(|item| item.view)
+        .collect();
     let mut positions = vec![];
     for (source, ids) in std::iter::once((None, &series.ids)).chain(
         series
@@ -218,7 +223,9 @@ pub async fn preview(state: &AppState, key: &str) -> crate::api::Result<Identity
             if same
                 && matches!(
                     basis.as_str(),
-                    "identifier and position" | "title and position"
+                    "identifier and position"
+                        | "title and position"
+                        | "identifier, title, date and position"
                 )
             {
                 matched += 1;
@@ -241,7 +248,7 @@ pub async fn preview(state: &AppState, key: &str) -> crate::api::Result<Identity
             };
             let line = format!("{position}{order_change} · {ns} {id} · {reason}");
             if !same
-                || reason.contains("conflict")
+                || reason == "identifier conflict"
                 || reason.starts_with("merge")
                 || reason.contains("deletion")
             {

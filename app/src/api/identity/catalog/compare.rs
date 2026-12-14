@@ -5,14 +5,17 @@ use serde::Serialize;
 #[derive(Default)]
 pub(super) struct Series {
     pub snapshot: String,
+    pub title: String,
     pub year: Option<i32>,
     pub ids: Ids,
     pub aliases: BTreeSet<String>,
+    pub selected: BTreeMap<String, String>,
     pub items: BTreeMap<String, Episode>,
 }
 #[derive(Default)]
 pub(super) struct Episode {
     pub decision: String,
+    pub selected: BTreeMap<String, String>,
     pub story: Option<String>,
     pub position: Option<(i32, i32)>,
     pub title: String,
@@ -50,11 +53,14 @@ pub(super) struct Report {
 
 impl Series {
     pub fn unique(&self, ns: &str) -> Result<Option<&str>, Failure> {
-        unique(&self.ids, ns)
+        match self.selected.get(ns) {
+            Some(id) => Ok(Some(id)),
+            None => unique(&self.ids, ns),
+        }
     }
     pub async fn read(db: &impl ConnectionTrait, snapshot: &str) -> Result<Option<Self>, DbErr> {
         let Some(row)=db.query_one_raw(sql(
-            "SELECT p.year,p.title=e.title AND p.year IS e.edition_year
+            "SELECT p.year,p.title=e.title AND p.year IS e.edition_year,p.title
              FROM provider_head h JOIN source_entry e ON e.id=h.entry_id
              JOIN plex_shows p ON p.machine=e.instance AND p.section=e.library AND p.rating_key=e.external_key
              WHERE h.snapshot_id=?",
@@ -63,6 +69,7 @@ impl Series {
         let mut series = Series {
             snapshot: snapshot.into(),
             year: row.try_get_by_index(0)?,
+            title: row.try_get_by_index(2)?,
             ..Default::default()
         };
         let edition: bool = row.try_get_by_index(1)?;
@@ -149,6 +156,7 @@ impl Series {
                 ep.blocked = true
             }
         }
+        review::select(db, &mut series).await?;
         Ok(Some(series))
     }
     pub fn compare(&self, provider: Provider, list: &remote::Listing, changes: &Changes) -> Report {
@@ -217,7 +225,10 @@ impl Series {
                 position: item.position,
                 basis: "uncovered".into(),
             };
-            let current = unique(&item.ids, provider.name());
+            let current = match item.selected.get(provider.name()) {
+                Some(id) => Ok(Some(id.as_str())),
+                None => unique(&item.ids, provider.name()),
+            };
             let claimed = current.as_ref().ok().copied().flatten();
             let replacement = if provider == Provider::Tvdb {
                 claimed.map_or(Ok(None), |id| changes.resolve("episodes", id))
@@ -271,6 +282,13 @@ impl Series {
                     "identifier conflict".into()
                 } else if item.date.zip(e.date).is_some_and(|(a, b)| a != b) {
                     "date conflict".into()
+                } else if exact.is_some()
+                    && date
+                    && same_title
+                    && signature.is_some()
+                    && item.reviewed.is_none()
+                {
+                    "identifier, title, date and position".into()
                 } else if exact.is_some() && (same_title || date) {
                     "identifier and position".into()
                 } else if same_title && (date || item.reviewed.is_some()) {

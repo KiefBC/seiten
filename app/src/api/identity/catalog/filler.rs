@@ -1,4 +1,4 @@
-//! Opt-in editorial evidence. The effective episode kind is never written here.
+//! Opt-in editorial evidence. Explicit baselines require a separate policy.
 use super::*;
 use crate::EpisodeType;
 use chrono::NaiveDate;
@@ -324,24 +324,59 @@ async fn fetch(
     })
 }
 
+fn with_auto_policy(status: &str) -> bool {
+    status == "complete" && std::env::var("SEITEN_AUTO_CLASSIFY").as_deref() == Ok("1")
+}
+
+// Only a new, unedited story with independent aired-order support can get
+// a first baseline. No refresh may replace a decision, including a withdrawal.
+async fn auto_classify(
+    tx: &sea_orm::DatabaseTransaction,
+    snapshot: &str,
+) -> std::result::Result<(), DbErr> {
+    tx.execute_raw(sql(
+        "INSERT INTO classification_decision(story_episode_id,scope_id,source_episode_id,action,kind)
+         SELECT x.story_episode_id,x.scope_id,x.source_episode_id,'automatic',
+             CASE x.raw_label WHEN 'canon' THEN 'Canon' WHEN 'anime-canon' THEN 'AnimeCanon'
+             WHEN 'mixed' THEN 'Mixed' WHEN 'filler' THEN 'Filler' END
+         FROM classification_head h JOIN classification_evidence x ON h.scope_id=x.scope_id
+         JOIN provider_head ph ON ph.snapshot_id=h.snapshot_id JOIN source_entry e ON e.id=ph.entry_id
+         JOIN plex_shows p ON p.machine=e.instance AND p.section=e.library AND p.rating_key=e.external_key
+              AND p.title=e.title AND p.year=e.edition_year
+         JOIN source_episode s ON s.entry_id=e.id AND s.id=x.source_episode_id AND s.available=1
+         JOIN current_identity i ON i.source_episode_id=s.id AND i.decision_id=x.decision_id
+         JOIN identity_decision d ON d.id=i.decision_id AND d.state='confirmed' AND d.reason='plex_episode_guid'
+         JOIN episode_binding b ON b.active=1 AND b.source_episode_id=s.id AND b.story_episode_id=x.story_episode_id AND b.season>0
+         WHERE h.snapshot_id=? AND h.family='fillerlists' AND h.status='complete' AND x.aired_match=1
+           AND x.raw_label IN ('canon','anime-canon','mixed','filler') AND p.slug IS NULL AND p.pinned=0
+           AND NOT EXISTS(SELECT 1 FROM season_guide WHERE entry_id=e.id)
+           AND NOT EXISTS(SELECT 1 FROM legacy_episode WHERE source_episode_id=s.id OR story_episode_id=x.story_episode_id)
+           AND NOT EXISTS(SELECT 1 FROM episode_label WHERE source_episode_id=s.id OR story_episode_id=x.story_episode_id)
+           AND NOT EXISTS(SELECT 1 FROM classification_decision WHERE story_episode_id=x.story_episode_id)
+           AND NOT EXISTS(SELECT 1 FROM label_notice WHERE story_episode_id=x.story_episode_id)",
+        [snapshot.into()])).await?;
+    Ok(())
+}
+
 async fn publish(
     state: &AppState,
     series: &Series,
     result: Result<ReportData>,
 ) -> std::result::Result<(), DbErr> {
+    let _gate = state.library_gate.lock().await;
     let _guard = state.writer.lock().await;
     let tx = state.db.begin().await?;
     let snapshot = series.snapshot.as_str();
     let Some(current) = Series::read(&tx, snapshot).await? else {
         return Ok(());
     };
-    if current.year != series.year
+    if current.selected != series.selected
+        || current.year != series.year
         || current.items.len() != series.items.len()
         || series.items.iter().any(|(id, e)| {
-            current
-                .items
-                .get(id)
-                .is_none_or(|x| x.decision != e.decision || x.blocked != e.blocked)
+            current.items.get(id).is_none_or(|x| {
+                x.decision != e.decision || x.blocked != e.blocked || x.selected != e.selected
+            })
         })
     {
         return Ok(());
@@ -402,6 +437,9 @@ async fn publish(
          scope_id=coalesce(excluded.scope_id,classification_head.scope_id),status=excluded.status,checked_at=excluded.checked_at",
         [snapshot.into(),scope.into(),status.into(),Utc::now().timestamp().into()]
     )).await?;
+    if with_auto_policy(status) {
+        auto_classify(&tx, snapshot).await?;
+    }
     tx.commit().await
 }
 
@@ -453,6 +491,7 @@ use sea_orm::FromQueryResult;
 #[derive(FromQueryResult, serde::Serialize)]
 pub(in crate::api) struct Proof {
     pub source: String,
+    pub scope: Option<String>,
     slug: Option<String>,
     checked: Option<String>,
     status: String,
@@ -496,7 +535,7 @@ impl Proof {
             && review.manual.is_none()
             && review.conflict.is_none()
             && proposed.is_some()
-            && ((strict
+            && ((supported
                 && ep.kind != EpisodeType::Unknown
                 && ep.kind.collection_eligible(ep.season) != eligible)
                 || (aired && ep.absolute.is_some() && !strict));
@@ -526,6 +565,7 @@ impl Proof {
             raw: self.raw.clone(),
             proposed,
             strict,
+            supported,
             aired,
             addition,
             discrepancy,
@@ -541,7 +581,7 @@ pub(in crate::api) async fn proofs(
 ) -> std::result::Result<std::collections::HashMap<String, Proof>, DbErr> {
     let mut result = std::collections::HashMap::new();
     let records=db.query_all_raw(sql(
-        "SELECT s.id source,c.slug,c.checked_date checked,h.status,x.absolute number,
+        "SELECT s.id source,c.id scope,c.slug,c.checked_date checked,h.status,x.absolute number,
                 c.last_number last,x.tvmaze_id maze,x.raw_label raw,x.aired_match aired
          FROM classification_head h JOIN provider_head ph ON ph.snapshot_id=h.snapshot_id
          JOIN source_entry e ON e.id=ph.entry_id

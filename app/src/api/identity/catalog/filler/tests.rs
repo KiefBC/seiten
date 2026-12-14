@@ -70,12 +70,12 @@ fn partial_or_inconsistent_pages_never_form_a_complete_edition() {
 async fn classification_upgrade_rolls_back_without_altering_v15() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     crate::api::identity::initialize(&db).await.unwrap();
-    assert_eq!(entity::identity::check_version(&db).await.unwrap(), 16);
+    assert_eq!(entity::identity::check_version(&db).await.unwrap(), 17);
     db.execute_unprepared(include_str!("../../tests/drop_evidence.sql"))
         .await
         .unwrap();
     db.execute_unprepared(
-        "DELETE FROM identity_migration WHERE version=16; CREATE TABLE label_notice(bad TEXT)",
+        "DELETE FROM identity_migration WHERE version>=16; CREATE TABLE label_notice(bad TEXT)",
     )
     .await
     .unwrap();
@@ -228,6 +228,7 @@ async fn proposal_dismissal_restore_correction_refresh_reset_and_undo_are_indepe
 fn distinguish_held_order_and_membership_changes_from_granularity() {
     let proof = Proof {
         source: "s".into(),
+        scope: Some("version".into()),
         slug: Some("example".into()),
         checked: Some("2026-01-01".into()),
         status: "complete".into(),
@@ -254,4 +255,169 @@ fn distinguish_held_order_and_membership_changes_from_granularity() {
     assert!(proof.preview(&ep, &review).addition);
     ep.season = Some(0);
     assert!(!proof.preview(&ep, &review).addition);
+}
+
+#[tokio::test]
+async fn approvals_are_atomic_scoped_reversible_and_preserve_user_labels() {
+    use crate::api::{identity, library};
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    identity::initialize(&db).await.unwrap();
+    let state = AppState::new(
+        leptos::prelude::get_configuration(None)
+            .unwrap()
+            .leptos_options,
+        db.clone(),
+    );
+    let show:Item=serde_json::from_value(json!({"ratingKey":"7","title":"Unseen","year":2024,"Guid":[{"id":"tvdb://10"},{"id":"tmdb://20"}]})).unwrap();
+    let items:Vec<Item>=(1..=2).map(|n|serde_json::from_value(json!({"ratingKey":format!("1{n}"),"title":format!("Show {n}"),"parentIndex":2,"index":n,"originallyAvailableAt":"2024-01-02","Guid":[{"id":format!("tvdb://5{n}")}]})).unwrap()).collect();
+    let tx = db.begin().await.unwrap();
+    tx.execute_raw(sql("INSERT INTO plex_shows(rating_key,machine,section,title,year,pinned,episodes,synced_at) VALUES ('7','server','a','Unseen',2024,0,?,'2026-01-01T00:00:00Z')",[serde_json::to_string(&items).unwrap().into()])).await.unwrap();
+    identity::sync_library(&tx, "server", &[]).await.unwrap();
+    let mut ids = identity::external::Snapshot::default();
+    ids.observe("7", &items);
+    ids.apply(&tx).await.unwrap();
+    Capture::new("a", &show, &items)
+        .save(&tx, "server")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let refresh = async |changed| {
+        db.execute_unprepared("UPDATE classification_head SET checked_at=0")
+            .await
+            .unwrap();
+        run(
+            &state,
+            &mut Fixture {
+                changed,
+                offline: false,
+            },
+            true,
+        )
+        .await
+        .unwrap();
+    };
+    let rows = async || library::detail(&state, "7").await.unwrap();
+    let tokens = async || {
+        rows()
+            .await
+            .into_iter()
+            .map(|e| e.label_review.unwrap().token.unwrap())
+            .collect::<Vec<_>>()
+    };
+    let save = async |v: &str| {
+        library::set_label(&state, "7", &tokens().await[0], v)
+            .await
+            .unwrap()
+    };
+    refresh(false).await;
+    let tx = db.begin().await.unwrap();
+    let head: String = tx
+        .query_one_raw(sql("SELECT snapshot_id FROM provider_head", []))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index(0)
+        .unwrap();
+    auto_classify(&tx, &head).await.unwrap();
+    auto_classify(&tx, &head).await.unwrap();
+    assert_eq!(
+        tx.query_one_raw(sql(
+            "SELECT count(*) FROM classification_decision WHERE action='automatic'",
+            []
+        ))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index::<i32>(0)
+        .unwrap(),
+        2
+    );
+    tx.rollback().await.unwrap();
+    let first = tokens().await;
+    assert!(library::approve_labels(&state, "7", vec![]).await.is_err());
+    assert!(
+        library::approve_labels(&state, "7", vec![first[0].clone(); 2])
+            .await
+            .is_err()
+    );
+    let busy = state.library_gate.lock().await;
+    assert!(library::approve_labels(&state, "7", first.clone())
+        .await
+        .is_err());
+    drop(busy);
+    db.execute_unprepared("CREATE TRIGGER interrupted BEFORE INSERT ON classification_decision WHEN (SELECT count(*) FROM classification_decision)=1 BEGIN SELECT RAISE(ABORT,'interrupted'); END").await.unwrap();
+    assert!(library::approve_labels(&state, "7", first.clone())
+        .await
+        .is_err());
+    assert!(rows().await.iter().all(|e| e.kind == Unknown));
+    db.execute_unprepared("DROP TRIGGER interrupted")
+        .await
+        .unwrap();
+    refresh(true).await;
+    assert!(library::approve_labels(&state, "7", first).await.is_err());
+    let fresh = tokens().await;
+    library::approve_labels(&state, "7", fresh.clone())
+        .await
+        .unwrap();
+    assert!(library::approve_labels(&state, "7", fresh).await.is_err());
+    assert_eq!(
+        rows().await.iter().map(|e| e.kind).collect::<Vec<_>>(),
+        [Mixed, Canon]
+    );
+    refresh(false).await;
+    assert_eq!(rows().await[0].kind, Mixed);
+    save("Filler").await;
+    assert!(
+        library::set_label(&state, "7", &tokens().await[0], "Accept")
+            .await
+            .is_err()
+    );
+    save("Reset").await;
+    assert_eq!(rows().await[0].kind, Mixed);
+    save("Withdraw").await;
+    assert_eq!(rows().await[0].kind, Unknown);
+    save("Accept").await;
+    assert_eq!(rows().await[0].kind, Canon);
+    let tx = db.begin().await.unwrap();
+    let head: String = tx
+        .query_one_raw(sql("SELECT snapshot_id FROM provider_head", []))
+        .await
+        .unwrap()
+        .unwrap()
+        .try_get_by_index(0)
+        .unwrap();
+    auto_classify(&tx, &head).await.unwrap();
+    assert_eq!(
+        tx.query_one_raw(sql("SELECT count(*) FROM classification_decision", []))
+            .await
+            .unwrap()
+            .unwrap()
+            .try_get_by_index::<i32>(0)
+            .unwrap(),
+        4
+    );
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn review_upgrade_rolls_back_and_retries_without_losing_v16() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    crate::api::identity::initialize(&db).await.unwrap();
+    db.execute_unprepared("DROP TABLE classification_decision; DROP TABLE provider_review_event;
+        DELETE FROM identity_migration WHERE version=17; CREATE TABLE classification_decision(bad TEXT)").await.unwrap();
+    assert!(crate::api::identity::initialize(&db).await.is_err());
+    assert_eq!(entity::identity::check_version(&db).await.unwrap(), 16);
+    assert!(db
+        .query_one_raw(sql(
+            "SELECT 1 FROM sqlite_master WHERE name='provider_review_event'",
+            []
+        ))
+        .await
+        .unwrap()
+        .is_none());
+    db.execute_unprepared("DROP TABLE classification_decision")
+        .await
+        .unwrap();
+    crate::api::identity::initialize(&db).await.unwrap();
+    assert_eq!(entity::identity::check_version(&db).await.unwrap(), 17);
 }
