@@ -1318,6 +1318,11 @@ test.describe("unlisted media",()=>{
     await press("Open file audit");
     await press("Compare with Plex");
     await expect(section.getByRole("button",{name:"Review unlisted"})).toBeVisible();
+    await expect(section).toContainText("1 Plex reference matched by path and size");
+    await expect(section).toContainText("1 distinct path · 1 awaiting content verification");
+    // The other show still has one reference outside the mapped root.
+    await expect(section).toContainText("1 unmatched");
+    await expect(section).not.toContainText("Plex reports 0 of");
     const scans=site.mock.scans;
     await press("Review unlisted");
     const panel=page.getByRole("region",{name:"Unlisted media"});

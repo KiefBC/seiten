@@ -62,42 +62,83 @@ pub(super) fn FileAudit() -> impl IntoView {
                         <div class="local-root">
                             <div aria-live="polite">
                                 <strong>"File evidence"</strong>
-                                <p>{format!("{} settled video locations · {} unique verified files · {} unlinked",r.locations,r.unique,r.unlinked)}</p>
-                                <p>{format!("{} reviewed {} with complete coverage",r.reviewed,if r.reviewed==1{"story"}else{"stories"})}</p>
-                                {if r.configured{view!{
-                                    <p>{if r.checked_at.is_some() {format!("Plex reports {} of {} confirmed stories in mapped libraries. This measures agreement only.",r.reported,r.denominator)}else{"Compare settled video paths with Plex to find unlisted media. Episode links also require verification.".into()}}</p>
-                                    {r.checked_at.map(|at|view!{<p>"Last comparison · "{utc(at)}</p>})}
-                                    <p>{format!("Conflicts {} · Stale files {} · Incomplete split versions {}",r.conflicts,r.stale,r.incomplete)}</p>
-                                    <p>{format!("{} ambiguous · {} unmatched · {} unsupported references",r.ambiguous,r.unmatched,r.unsupported)}</p>
-                                    <p>{format!("Alternate versions {} · Edition labels {} · Repeated references {}",r.alternate_versions,r.editions,r.repeated)}</p>
-                                }.into_any()}else{view!{<p>"No Plex mapping. Only saved local evidence is shown."</p>}.into_any()}}
-                                {r.unavailable.then(||view!{<p>"Saved Plex evidence is stale. Compare again before accepting a link."</p>})}
-                                <p>"Episode link reviews apply to every verified copy. They leave episodes, classifications and Plex unchanged."</p>
+                                <p>{format!("{} settled video locations",r.locations)}</p>
+                                {path_summary(&r)}
+                                {(r.unique==0).then(||view!{
+                                    <p>"No file contents verified yet. Episode links require content verification."</p>
+                                })}
                             </div>
                             {r.configured.then(||view!{<button class="secondary" type="button" disabled=move||busy.get()
                                 on:click=move |_|load(0,category,true,None)>"Compare with Plex"</button>})}
                         </div>
                         {(r.configured && r.checked_at.is_some() && !r.unavailable)
                             .then(||view!{<unlisted::Unlisted audit_busy=busy />})}
-                        <div class="local-root">
-                            <label>"Show "
-                                <select disabled=move||busy.get() on:change=move|ev|{
-                                    let choice=event_target_value(&ev);
-                                    if let Some(&value)=FILTERS.iter().find(|v|format!("{v:?}")==choice){load(0,value,false,None);}
-                                }>
-                                    {FILTERS.into_iter().map(|v|view!{<option selected=v==category>{format!("{v:?}")}</option>}).collect_view()}
-                                </select>
-                            </label>
-                            <span>{format!("{} {} · page {}",r.total,if r.total==1{"result"}else{"results"},n+1)}</span>
-                            {(n>0).then(||view!{<button class="secondary" type="button" disabled=move||busy.get() on:click=move |_|load(n-1,category,false,None)>"Previous files"</button>})}
-                            {(((n+1) as usize)*12<r.total).then(||view!{<button class="secondary" type="button" disabled=move||busy.get() on:click=move |_|load(n+1,category,false,None)>"Next files"</button>})}
-                        </div>
+                        {(r.unique>0).then(||view!{
+                            <div class="local-root">
+                                <div>
+                                    <strong>"Verified content and episode links"</strong>
+                                    <p>{format!("{} unique verified files · {} unlinked",r.unique,r.unlinked)}</p>
+                                    <p>{format!("{} reviewed {} with complete coverage",r.reviewed,if r.reviewed==1{"story"}else{"stories"})}</p>
+                                    {(r.configured && r.checked_at.is_some() && !r.unavailable).then(||view!{
+                                        <p>{format!("Plex reports {} of {} confirmed stories in mapped libraries. This measures agreement only.",r.reported,r.denominator)}</p>
+                                        <p>{format!("Conflicts {} · Stale files {} · Incomplete split versions {}",r.conflicts,r.stale,r.incomplete)}</p>
+                                        <p>{format!("Alternate versions {} · Edition labels {} · Repeated references {}",r.alternate_versions,r.editions,r.repeated)}</p>
+                                    })}
+                                    <p>"Episode link reviews apply to every verified copy. They leave episodes, classifications and Plex unchanged."</p>
+                                </div>
+                            </div>
+                            <div class="local-root">
+                                <label>"Show "
+                                    <select disabled=move||busy.get() on:change=move|ev|{
+                                        let choice=event_target_value(&ev);
+                                        if let Some(&value)=FILTERS.iter().find(|v|format!("{v:?}")==choice){load(0,value,false,None);}
+                                    }>
+                                        {FILTERS.into_iter().map(|v|view!{<option selected=v==category>{format!("{v:?}")}</option>}).collect_view()}
+                                    </select>
+                                </label>
+                                <span>{format!("{} {} · page {}",r.total,if r.total==1{"result"}else{"results"},n+1)}</span>
+                                {(n>0).then(||view!{<button class="secondary" type="button" disabled=move||busy.get() on:click=move |_|load(n-1,category,false,None)>"Previous files"</button>})}
+                                {(((n+1) as usize)*12<r.total).then(||view!{<button class="secondary" type="button" disabled=move||busy.get() on:click=move |_|load(n+1,category,false,None)>"Next files"</button>})}
+                            </div>
+                        })}
                         {r.rows.into_iter().map(|row|file(row,busy,decide)).collect_view()}
                     </div>
                 }
             })}
         </div>
     }
+}
+
+fn path_summary(r: &MediaAudit) -> impl IntoView {
+    if !r.configured {
+        return view! {<p>"No Plex mapping. Only saved local evidence is shown."</p>}.into_any();
+    }
+    let Some(at) = r.checked_at else {
+        return view! {<p>"Compare settled video paths with Plex to find unlisted media."</p>}
+            .into_any();
+    };
+    let reference = if r.matched == 1 {
+        "reference"
+    } else {
+        "references"
+    };
+    let path = if r.matched_paths == 1 {
+        "path"
+    } else {
+        "paths"
+    };
+    view! {
+        <p>"Last comparison · "{utc(at)}</p>
+        {if r.unavailable {
+            view! {<p>"Saved Plex evidence is stale. Compare again before accepting a link."</p>}.into_any()
+        } else {
+            view! {
+                <p><strong>{format!("{} Plex {reference} matched by path and size",r.matched)}</strong></p>
+                <p>{format!("{} distinct {path} · {} awaiting content verification",r.matched_paths,r.unverified_paths)}</p>
+                <p>{format!("Plex references · {} unmatched · {} ambiguous · {} unsupported · {} stale",r.unmatched,r.ambiguous,r.unsupported,r.stale_references)}</p>
+            }.into_any()
+        }}
+    }.into_any()
 }
 
 const FILTERS: [AuditFilter; 8] = [

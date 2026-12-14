@@ -284,6 +284,11 @@ pub struct MediaAudit {
     pub alternate_versions: usize,
     pub editions: usize,
     pub repeated: usize,
+    /// Multiple Plex references can point at the same observed video path.
+    pub matched: usize,
+    pub matched_paths: usize,
+    pub unverified_paths: usize,
+    pub stale_references: usize,
     pub unsupported: usize,
     pub unmatched: usize,
     pub ambiguous: usize,

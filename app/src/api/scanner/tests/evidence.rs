@@ -217,6 +217,7 @@ async fn evidence_exact_bytes_ambiguity_specials_and_rejected_repeats() {
     audit::publish(&state, candidate(5)).await.unwrap();
     let r = read(&state).await;
     assert_eq!((r.conflicts, r.unmatched, r.reported), (1, 1, 0));
+    assert_eq!((r.matched, r.matched_paths, r.unverified_paths), (1, 1, 0));
     audit::publish(&state, candidate(3)).await.unwrap();
     let r = read(&state).await;
     assert_eq!(
@@ -576,6 +577,30 @@ async fn unicode_audit_accepts_literal_colons_only_in_unix_plex_filenames() {
 }
 
 #[tokio::test]
+async fn audit_counts_current_paths_separately_from_references_and_verified_content() {
+    let tree = Fixture::new();
+    let state = prepare(&tree).await;
+    observed_name(&state, "first.mkv", "Café.mkv".as_bytes()).await;
+    let mut parts = evidence(&state, 11, &["Cafe\u{301}.mkv"]);
+    parts.extend(evidence(&state, 12, &["Cafe\u{301}.mkv"]));
+    parts.extend(evidence(&state, 39, &["copy.mkv", "missing.mkv"]));
+    audit::publish(&state, parts).await.unwrap();
+    let summary = read(&state).await;
+    assert_eq!(summary.matched, 3);
+    assert_eq!(summary.matched_paths, 2);
+    assert_eq!(summary.unverified_paths, 0);
+    assert_eq!(summary.unmatched, 1);
+    // A new canonical collision invalidates both fallback references, but
+    // leaves the exact location with identical content intact.
+    observed_name(&state, "other.mkv", "Cafe\u{301}.mkv".as_bytes()).await;
+    let summary = read(&state).await;
+    assert_eq!(summary.matched, 1);
+    assert_eq!(summary.matched_paths, 1);
+    assert_eq!(summary.stale_references, 2);
+    assert_eq!(summary.unmatched, 1);
+}
+
+#[tokio::test]
 async fn unlisted_comparison_tracks_locations_without_hashing_or_probing() {
     let tree = Fixture::new();
     let mut state = tree.setup().await;
@@ -606,6 +631,14 @@ async fn unlisted_comparison_tracks_locations_without_hashing_or_probing() {
         1
     );
     assert_eq!(count(&state, "unlisted_candidate").await, 3);
+    let summary = read(&state).await;
+    assert_eq!(
+        (summary.unmatched, summary.unique, summary.reported),
+        (0, 0, 0)
+    );
+    assert_eq!(summary.matched, 1);
+    assert_eq!(summary.matched_paths, 1);
+    assert_eq!(summary.unverified_paths, 1);
     assert_eq!(
         count(&state, "unlisted_candidate WHERE show_hint='One Piece'").await,
         3
@@ -626,6 +659,30 @@ async fn unlisted_comparison_tracks_locations_without_hashing_or_probing() {
     .await
     .unwrap();
     assert_eq!(count(&state, "unlisted_candidate").await, 2);
+    let mut parts = evidence(&state, 11, &["series/first.mkv"]);
+    parts.extend(evidence(&state, 12, &["series/first.mkv"]));
+    audit::publish(&state, parts).await.unwrap();
+    let summary = read(&state).await;
+    assert_eq!(summary.matched, 2);
+    assert_eq!(summary.matched_paths, 1);
+    assert_eq!(summary.unverified_paths, 1);
+    assert_eq!(summary.unmatched, 0);
+    // A same-length replacement cannot inherit the last comparison.
+    let video = tree.0.join("scope/series/first.mkv");
+    fs::write(&video, b"xyz").unwrap();
+    age(&video);
+    settle(&state).await;
+    let replaced = read(&state).await;
+    assert_eq!((replaced.matched, replaced.stale_references), (0, 2));
+    audit::publish(&state, evidence(&state, 11, &["series/first.mkv"]))
+        .await
+        .unwrap();
+    assert_eq!(read(&state).await.matched, 1);
+    audit::outage(&state).await.unwrap();
+    let stale = read(&state).await;
+    assert_eq!(stale.matched, 0);
+    assert_eq!(stale.unverified_paths, 0);
+    assert_eq!(stale.stale_references, 1);
 }
 
 #[tokio::test]

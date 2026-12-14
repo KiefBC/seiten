@@ -16,6 +16,7 @@ struct Reference {
     decision_id: Option<String>,
     location_id: Option<String>,
     generation: Option<i64>,
+    expected_bytes: Option<i64>,
     version_key: Option<String>,
     part_key: Option<String>,
     part_number: i64,
@@ -115,6 +116,9 @@ pub(super) async fn snapshot(tx: &DatabaseTransaction, roots: &[Root]) -> Result
     let mut live = HashMap::new();
     for (key @ (root, _), loc) in current.iter().filter(|(_, l)| l.present) {
         locations += 1;
+        if loc.ready {
+            live.insert(loc.id.as_str(), (loc, spellings.unique(key)));
+        }
         if let Some(id) = &loc.content {
             let f = files.entry(id.clone()).or_default();
             f.row.id = id.clone();
@@ -128,9 +132,6 @@ pub(super) async fn snapshot(tx: &DatabaseTransaction, roots: &[Root]) -> Result
             }
             f.row.bytes = loc.size;
             f.ready |= loc.ready;
-            if loc.ready {
-                live.insert((loc.id.clone(), loc.generation), spellings.unique(key));
-            }
         }
     }
     let mut result = MediaAudit {
@@ -298,7 +299,7 @@ async fn references(
     revision: &str,
     files: &mut BTreeMap<String, File>,
     groups: &mut HashMap<String, Group>,
-    live: &HashMap<(String, i64), bool>,
+    live: &HashMap<&str, (&Location, bool)>,
     episodes: &Ledger,
     result: &mut MediaAudit,
 ) -> Result<()> {
@@ -328,6 +329,7 @@ async fn references(
     let mut versions = HashMap::<_, HashSet<_>>::new();
     let mut editions = HashSet::new();
     let mut seen = HashSet::new();
+    let mut matched_paths = HashSet::new();
     for r in refs {
         let key = r.key();
         let ep = episodes.get(&key);
@@ -344,18 +346,34 @@ async fn references(
                 result.repeated += 1;
             }
         }
+        // Path evidence survives without a hash or an episode decision. Recheck
+        // the saved generation and any Unicode fallback against the live index.
+        let location = r
+            .location_id
+            .as_deref()
+            .and_then(|id| live.get(id))
+            .and_then(|&(loc, unique)| {
+                (Some(loc.generation) == r.generation
+                    && Some(loc.size) == r.expected_bytes
+                    && (r.origin != paths::NFC || unique))
+                    .then_some(loc)
+            });
         match r.issue.as_str() {
             "unsupported" => result.unsupported += 1,
             "ambiguous" => result.ambiguous += 1,
-            "unmatched" | "unmapped" | "unverified" | "mismatch" => result.unmatched += 1,
+            "unmatched" | "unmapped" | "mismatch" => result.unmatched += 1,
             _ => {}
         }
-        let observed = r
-            .location_id
-            .clone()
-            .zip(r.generation)
-            .and_then(|k| live.get(&k))
-            .is_some_and(|unique| r.origin != paths::NFC || *unique);
+        if let Some(loc) = location.filter(|_| !result.unavailable) {
+            result.matched += 1;
+            if matched_paths.insert(loc.id.as_str()) && loc.content.is_none() {
+                result.unverified_paths += 1;
+            }
+        } else if r.location_id.is_some() && !matches!(r.issue.as_str(), "mismatch" | "unsupported")
+        {
+            result.stale_references += 1;
+        }
+        let observed = location.is_some_and(|loc| loc.content.is_some());
         let stale = result.unavailable
             || !observed
             || ep.is_none_or(|ep| {
@@ -367,9 +385,6 @@ async fn references(
         let eligible = r.issue.is_empty() && !stale && !stories.is_empty();
         groups.entry(group.clone()).or_default().add(&r, eligible);
         let Some(f) = r.content.as_ref().and_then(|id| files.get_mut(id)) else {
-            if r.issue.is_empty() {
-                result.unmatched += 1;
-            }
             continue;
         };
         f.groups.push(group);
@@ -439,6 +454,7 @@ async fn references(
             eligible,
         });
     }
+    result.matched_paths = matched_paths.len();
     result.alternate_versions = versions.values().map(|v| v.len().saturating_sub(1)).sum();
     result.editions = editions.len();
     Ok(())
