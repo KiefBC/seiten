@@ -27,14 +27,14 @@ pub(super) fn ReviewAlert<'a>(shows: &'a [Summary]) -> impl IntoView {
 #[component]
 pub(super) fn LabelIndex(shows: StoredValue<Vec<Summary>>) -> impl IntoView {
     shows.with_value(|all| {
-        [("unknown", "Unknown episodes"), ("manual", "Your labels")]
+        [("proposals","Explicit additions"),("differences","Provider differences"), ("unknown", "Unknown episodes"), ("manual", "Your labels")]
             .into_iter()
             .filter_map(|(mode, label)| {
                 let mut count = 0;
                 let rows = all
                     .iter()
                     .filter_map(|s| {
-                        let n = if mode == "unknown" {
+                        let n = if mode=="proposals" { s.preview_additions } else if mode=="differences" {s.preview_discrepancies} else if mode == "unknown" {
                             s.unknown_labels
                         } else {
                             s.manual_labels
@@ -52,6 +52,12 @@ pub(super) fn LabelIndex(shows: StoredValue<Vec<Summary>>) -> impl IntoView {
                     view! {
                         <details class="label-index">
                             <summary>{format!("{label} · {count}")}</summary>
+                            {(mode=="proposals").then(||{
+                                let eligible:usize=all.iter().filter(|s|s.plex).map(|s|s.eligible).sum();
+                                let unknown:usize=all.iter().filter(|s|s.plex).map(|s|s.unknown_labels).sum();
+                                view!{<p>{format!("Preview only · Eligible {eligible} → {} · Unknown {unknown} → {}. No inferred Canon additions. Review each episode before saving a label.",eligible+count,unknown.saturating_sub(count))}</p>}
+                            })}
+                            {(mode=="differences").then(||view!{<p>"These labels or episode numbers differ from the saved guide. Current labels and collection membership stay unchanged."</p>})}
                             <div>{rows}</div>
                         </details>
                     }
@@ -70,6 +76,13 @@ pub(super) fn LabelEditor(review: LabelReview, id: StoredValue<String>) -> impl 
     let token = StoredValue::new(review.token.clone().unwrap_or_default());
     let choice = RwSignal::new(String::new());
     let automatic = review.automatic.label();
+    let can_dismiss = review.conflict.is_some()
+        || review
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.proposed.is_some());
+    let dismissed = review.dismissed;
+    let undo = review.undo;
     let heading = if stale {
         "Evidence changed"
     } else if review.pending() {
@@ -82,6 +95,7 @@ pub(super) fn LabelEditor(review: LabelReview, id: StoredValue<String>) -> impl 
     view! {
         <div class="label-editor" class:attention=pending>
             <strong>{heading}</strong>
+            {review.preview.map(|proof|view!{<EditorialEvidence proof=proof />})}
             {review.conflict.map(|c|view!{
                 <p>{c.explanation}</p>
                 <div class="review-links">
@@ -105,6 +119,16 @@ pub(super) fn LabelEditor(review: LabelReview, id: StoredValue<String>) -> impl 
                         </select>
                         <button class="primary" disabled=move||ui.busy.get() || choice.is_disposed() || choice.get().is_empty()
                             on:click=move |_|ui.label(id.get_value(),token.get_value(),choice.get_untracked())>"Save label"</button>
+                        {undo.then(||view!{
+                            <button class="secondary" disabled=move||ui.busy.get()
+                                on:click=move |_|ui.label(id.get_value(),token.get_value(),"Undo".into())>"Undo label"</button>
+                        })}
+                        {can_dismiss.then(||view!{
+                            <button class="secondary" disabled=move||ui.busy.get()
+                                on:click=move |_|ui.label(id.get_value(),token.get_value(),if dismissed{"Restore"}else{"Dismiss"}.into())>
+                                {if dismissed{"Restore review"}else{"Dismiss review"}}
+                            </button>
+                        })}
                         {manual.is_some().then(||view!{
                             <button class="secondary" disabled=move||ui.busy.get()
                                 on:click=move |_|ui.label(id.get_value(),token.get_value(),"Reset".into())>"Reset label"</button>
@@ -117,6 +141,42 @@ pub(super) fn LabelEditor(review: LabelReview, id: StoredValue<String>) -> impl 
                     }}</small>
                 }.into_any()
             }else{view!{<p>"Reconfirm this episode’s identity before editing its label."</p>}.into_any()}}
+        </div>
+    }
+}
+
+#[component]
+fn EditorialEvidence(proof: ClassificationPreview) -> impl IntoView {
+    let provider = proof.slug.zip(proof.number);
+    let order = match (proof.strict, proof.aired) {
+        (true, true) => "Absolute and aired order agree",
+        (true, false) => "Confirmed absolute number",
+        (false, true) => "TVmaze aired position",
+        (false, false) => "Unverified order",
+    };
+    view! {
+        <div class="editorial-evidence">
+            <p>{format!("FillerLists · {}",proof.reason)}</p>
+            {proof.cached.then(||view!{<small>"Last successful check · refresh incomplete. No additions proposed."</small>})}
+            {provider.map(|(slug,n)|{
+                let record=format!("https://fillerlists.com/api/v1/shows/{slug}/episodes/{n}");
+                let source=format!("https://fillerlists.com/{slug}");
+                let checked=proof.checked.unwrap_or_default();
+                let raw=proof.raw.unwrap_or_else(||"untagged".into());
+                let last=proof.last.unwrap_or_default();
+                view!{
+                    <p>{format!("Japanese broadcast #{n} of {last} · {raw} · {order} · checked {checked}")}</p>
+                    <div class="review-links">
+                        <a href=record target="_blank" rel="noopener noreferrer">"Episode record ↗"</a>
+                        <a href=source target="_blank" rel="noopener noreferrer">"Sources ↗"</a>
+                        {proof.maze.map(|id|view!{<a href=format!("https://www.tvmaze.com/episodes/{id}") target="_blank" rel="noopener noreferrer">"TVmaze ↗"</a>})}
+                    </div>
+                    <small>"Preview only. Matched to your local order using data from "
+                        <a href="https://fillerlists.com/data" target="_blank" rel="noopener noreferrer">"FillerLists and its sources"</a>
+                        " under " <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">"CC BY-SA 4.0"</a>"."
+                    </small>
+                }
+            })}
         </div>
     }
 }

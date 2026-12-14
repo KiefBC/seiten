@@ -954,7 +954,7 @@ test.describe("explicit Plex section", () => {
   });
 });
 
-// The fixture starts on v15. Attach simulated historical evidence only after
+// The fixture starts on v16. Attach simulated historical evidence only after
 // proving the same TVDB ID on a new installation carries no editorial claims.
 function archiveFixture(db:string, disputed:boolean) {
   const row = disputed
@@ -1518,4 +1518,41 @@ test.describe("unlisted media",()=>{
     }
     expect((await Promise.all(responses)).join("")).not.toMatch(/hidden-name|never-expose|private-directory|mapped\/shows|test-token/);
   });
+});
+
+test("editorial previews never silently change exports and label edits are reversible", async ({page,site})=>{
+  site.mock.episodeIds=true;
+  site.mock.supplementalId=10398389;
+  await site.sync();
+  execFileSync("sqlite3",[site.db,`
+    INSERT INTO classification_scope(id,snapshot_id,family,slug,edition_year,ordering,checked_date,first_number,last_number,sources,digest)
+    SELECT 'scope',h.snapshot_id,'fillerlists','example',2024,'Japanese broadcast','2026-11-30',1,12,'[]','sample'
+    FROM provider_head h JOIN source_entry e ON h.entry_id=e.id WHERE e.external_key='12';
+    INSERT INTO classification_head SELECT snapshot_id,family,id,'complete',1 FROM classification_scope;
+    INSERT INTO classification_evidence
+    SELECT 'scope',s.id,i.decision_id,d.story_episode_id,5,'900','canon',1
+    FROM source_episode s JOIN current_identity i ON i.source_episode_id=s.id
+    JOIN decision_part d ON d.decision_id=i.decision_id JOIN source_entry e ON e.id=s.entry_id
+    WHERE s.source_key='105' AND e.external_key='12';
+  `]);
+  await page.reload();
+  await site.nav("Library").click();
+  const preview=page.locator(".label-index").filter({hasText:"Explicit additions"});
+  await preview.getByText("Explicit additions · 1").click();
+  await preview.getByRole("link",{name:/Chained Soldier/}).click();
+  await expect(page.locator(".episode-row")).toHaveCount(1);
+  await expect(page.locator(".episode-row")).toContainText("Unknown");
+  await expect(site.button("Create Plex collection")).toBeDisabled();
+  await page.setViewportSize({width:375,height:760});
+  await page.locator(".episode-row").press("Enter");
+  await expect(page.locator(".label-editor")).toContainText("Explicit proposal");
+  await expect(page.getByRole("link",{name:/CC BY-SA/}).first()).toHaveAttribute("href","https://creativecommons.org/licenses/by-sa/4.0/");
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+  await page.getByLabel("Episode classification").selectOption("Mixed");
+  await site.button("Save label").click();
+  await expect(site.button("Create Plex collection")).toBeEnabled();
+  await page.locator(".episode-row").filter({hasText:"S02 E01"}).click();
+  await site.button("Undo label").click();
+  await expect(site.button("Create Plex collection")).toBeDisabled();
+  expect(site.mock.writes).toHaveLength(0);
 });

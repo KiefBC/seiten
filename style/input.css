@@ -772,3 +772,6 @@ body:has(#site-menu[open]) { overflow: hidden }
 
 .provider-identity { overflow-wrap:anywhere }
 .provider-identity .review-links { display:flex; gap:12px; flex-wrap:wrap }
+
+.editorial-evidence { overflow-wrap:anywhere; margin-block:8px; padding-left:12px; border-left:2px solid var(--sea) }
+.editorial-evidence .review-links { margin-block:6px }
