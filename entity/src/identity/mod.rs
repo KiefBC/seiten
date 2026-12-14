@@ -19,7 +19,15 @@ pub const EVIDENCE: &str = include_str!("010_evidence.sql");
 pub const NOTIFICATIONS: &str = include_str!("011_notifications.sql");
 pub const UNLISTED: &str = include_str!("012_unlisted.sql");
 pub const LABELS: &str = include_str!("013_episode_labels.sql");
-pub const LATEST: i64 = 13;
+pub const ARCHIVE: &str = include_str!("014_legacy_archive.sql");
+pub const CATALOG: &str = include_str!("015_provider_identity.sql");
+pub const CLASSIFICATION: &str = include_str!("016_classification_evidence.sql");
+pub const REVIEWS: &str = concat!(
+    include_str!("017_identity_reviews.sql"),
+    "\n",
+    include_str!("017_classification_reviews.sql")
+);
+pub const LATEST: i64 = 17;
 
 fn sql(text: &str) -> Statement {
     Statement::from_string(DbBackend::Sqlite, text)
@@ -100,6 +108,24 @@ async fn verify(db: &DatabaseConnection, path: &Path) -> Result<(), DbErr> {
         "provider_rule",
         "season_guide",
         "episode_review",
+        "episode_label",
+        "legacy_episode",
+        "legacy_record",
+        "classification_head",
+        "classification_evidence",
+        "classification_scope",
+        "label_notice",
+        "label_action",
+        "classification_decision",
+        "provider_review_event",
+        "provider_candidate",
+        "provider_reference",
+        "provider_check",
+        "plex_guid",
+        "provider_head",
+        "provider_snapshot",
+        "provider_change",
+        "provider_cursor",
         "episode_binding",
         "classification_claim",
         "media_root",

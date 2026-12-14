@@ -57,7 +57,7 @@ type ProfileKey = (String, Option<i32>, Option<i32>);
 pub struct Cache {
     feed: Mutex<HomeFeed>,
     calendar: calendar::ScheduleCache,
-    mappings: Mutex<Option<(Instant, Arc<Vec<Ids>>)>>,
+    mappings: Vec<Ids>,
     tags: Mutex<HashMap<String, (Instant, Vec<Value>)>>,
     profiles: Mutex<HashMap<ProfileKey, (Instant, ShowInfo)>>,
     retry: Mutex<Option<Instant>>,
@@ -90,6 +90,9 @@ async fn query(state: &AppState, query: &str, variables: Value) -> Option<Value>
             .unwrap_or(60u64)
             .clamp(1, 3600);
         *state.discovery.retry.lock().await = Some(Instant::now() + Duration::from_secs(wait));
+        return None;
+    }
+    if !super::json_response(&response) {
         return None;
     }
     let mut body: Value = response.error_for_status().ok()?.json().await.ok()?;
@@ -399,29 +402,27 @@ struct Ids {
     format: Option<Format>,
 }
 
-async fn mappings(state: &AppState) -> Arc<Vec<Ids>> {
-    let mut cache = state.discovery.mappings.lock().await;
-    if cache
-        .as_ref()
-        .is_none_or(|(until, _)| *until <= Instant::now())
-    {
-        let download = async {
-            state.http.get("https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json")
-                .timeout(Duration::from_secs(8)).send().await?.error_for_status()?.json::<Vec<Ids>>().await
-        }.await;
-        let (ttl, map) = match download {
-            Ok(records) if !records.is_empty() => (86400, Arc::new(records)),
-            _ => (300, cache.take().map(|(_, map)| map).unwrap_or_default()),
-        };
-        *cache = Some((Instant::now() + Duration::from_secs(ttl), map));
+impl Cache {
+    pub fn from_env() -> Self {
+        let mappings = std::env::var_os("SEITEN_MAPPING_CACHE")
+            .filter(|p| !p.is_empty())
+            .and_then(|path| std::fs::read(std::path::Path::new(&path).join("fribb.json")).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            mappings,
+            ..Default::default()
+        }
     }
-    cache.as_ref().unwrap().1.clone()
 }
 
-async fn ids(state: &AppState, aid: Option<i32>) -> Ids {
+fn mappings(state: &AppState) -> &[Ids] {
+    &state.discovery.mappings
+}
+
+fn ids(state: &AppState, aid: Option<i32>) -> Ids {
     let Some(_) = aid else { return Ids::default() };
     mappings(state)
-        .await
         .iter()
         .find(|record| record.anidb_id == aid)
         .copied()
@@ -450,7 +451,7 @@ fn choose<'a>(data: &'a Value, ids: Ids, name: &str, year: Option<i32>) -> Optio
 }
 
 async fn lookup(state: &AppState, title: &str, year: Option<i32>, aid: Option<i32>) -> ShowInfo {
-    let mut ids = ids(state, aid).await;
+    let mut ids = ids(state, aid);
     let fields = r#"query Show($id:Int,$mal:Int,$name:String) {
       Page(perPage:10) { media(id:$id,idMal:$mal,search:$name,type:ANIME, isAdult:false) {
         id idMal title { english romaji native } format startDate { year }
@@ -482,12 +483,7 @@ async fn lookup(state: &AppState, title: &str, year: Option<i32>, aid: Option<i3
             .as_str()
             .map(String::from);
         if let Some(text) = media["description"].as_str() {
-            let plain = scraper::Html::parse_fragment(text)
-                .root_element()
-                .text()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let summary = plain
+            let summary = text
                 .split("(Source:")
                 .next()
                 .unwrap_or_default()

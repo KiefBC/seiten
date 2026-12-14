@@ -263,7 +263,7 @@ pub async fn calendar(state: &AppState, range: CalendarRange) -> Result<Vec<Broa
     if library.is_empty() {
         return Ok(vec![]);
     }
-    let mappings = mappings(state).await;
+    let mappings = mappings(state);
     let mut cache = state.discovery.calendar.lock().await;
     cache.retain(|_, (until, _)| *until > Instant::now());
     if let std::collections::hash_map::Entry::Vacant(slot) = cache.entry(range) {
@@ -275,7 +275,7 @@ pub async fn calendar(state: &AppState, range: CalendarRange) -> Result<Vec<Broa
         .1
         .as_deref()
         .ok_or(Error("AniList schedule unavailable"))?;
-    Ok(broadcasts(items, range, &library, &mappings))
+    Ok(broadcasts(items, range, &library, mappings))
 }
 
 #[cfg(test)]

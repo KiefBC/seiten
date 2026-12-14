@@ -264,7 +264,7 @@ mod unlinked;
 mod variants;
 pub(in crate::api) use cache::active;
 mod cache;
-pub use cache::run;
+pub use cache::load_cached;
 #[cfg(test)]
 mod tests;
 

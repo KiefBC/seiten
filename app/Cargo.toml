@@ -26,7 +26,6 @@ unicode-normalization = { version = "0.1", optional = true }
 md4 = { version = "0.10.2", optional = true }
 sha2 = { version = "0.10", optional = true }
 url = { workspace = true, optional = true }
-scraper = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
@@ -57,7 +56,6 @@ ssr = [
     "dep:unicode-normalization",
     "dep:nix",
     "dep:url",
-    "dep:scraper",
     "dep:reqwest",
 ]
 

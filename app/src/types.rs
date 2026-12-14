@@ -49,7 +49,34 @@ impl EpisodeType {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClassificationPreview {
+    pub slug: Option<String>,
+    pub checked: Option<String>,
+    pub number: Option<i32>,
+    pub last: Option<i32>,
+    pub maze: Option<String>,
+    pub raw: Option<String>,
+    pub proposed: Option<EpisodeType>,
+    pub strict: bool,
+    pub supported: bool,
+    pub aired: bool,
+    pub addition: bool,
+    pub discrepancy: bool,
+    pub cached: bool,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LabelReview {
+    #[serde(default)]
+    pub accepted: Option<String>,
+    pub accepted_evidence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<ClassificationPreview>,
+    #[serde(default)]
+    pub dismissed: bool,
+    #[serde(default)]
+    pub undo: bool,
     #[serde(default)]
     pub file_title_identified: bool,
     pub token: Option<String>,
@@ -67,8 +94,19 @@ pub struct LabelConflict {
 }
 
 impl LabelReview {
+    pub fn can_accept(&self) -> bool {
+        !self.stale
+            && !self.dismissed
+            && self.manual.is_none()
+            && self.conflict.is_none()
+            && self.accepted.is_none()
+            && self.preview.as_ref().is_some_and(|p| {
+                !p.cached && p.proposed.is_some_and(|k| k != self.automatic) && p.supported
+            })
+    }
+
     pub fn pending(&self) -> bool {
-        self.stale || (self.manual.is_none() && self.conflict.is_some())
+        self.stale || (!self.dismissed && self.manual.is_none() && self.conflict.is_some())
     }
 }
 
@@ -132,6 +170,16 @@ pub struct EpisodeReview {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Summary {
     #[serde(default)]
+    pub identity_reviews: usize,
+    #[serde(default)]
+    pub dismissed_labels: usize,
+    #[serde(default)]
+    pub accepted_labels: usize,
+    #[serde(default)]
+    pub preview_additions: usize,
+    #[serde(default)]
+    pub preview_discrepancies: usize,
+    #[serde(default)]
     pub pending_labels: usize,
     #[serde(default)]
     pub manual_labels: usize,
@@ -152,7 +200,6 @@ pub struct Summary {
     pub title: String,
     pub year: Option<i32>,
     pub poster: Option<String>,
-    pub guide_art: Option<String>,
     pub slug: Option<String>,
     pub total: usize,
     pub eligible: usize,
@@ -419,4 +466,28 @@ impl UnlistedKind {
     pub fn parse(code: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.code() == code)
     }
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+pub struct IdentityReview {
+    pub title: String,
+    pub explanation: String,
+    pub token: String,
+    pub records: Vec<(String, String)>,
+    pub choices: Vec<String>,
+    pub accepted: Option<String>,
+    pub dismissed: bool,
+    pub manual_series: bool,
+    pub manual_episode: bool,
+    pub stale: bool,
+}
+
+#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+pub struct IdentityPreview {
+    pub reviews: Vec<IdentityReview>,
+    pub series: Vec<(String, String)>,
+    pub observed: usize,
+    pub messages: Vec<String>,
+    pub providers: Vec<(String, String)>,
+    pub episodes: Vec<String>,
 }

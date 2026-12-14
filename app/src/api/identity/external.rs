@@ -149,9 +149,7 @@ impl Snapshot {
                     && e.title == s.title
                     && e.date == s.airdate
                     && (e.date.is_some()
-                        || (super::file_titles::edition(&show.title, show.year)
-                            && show.slug.is_none()
-                            && !show.pinned))
+                        || (s.tvdb.is_some() && show.slug.is_none() && !show.pinned))
                     && self.claims.get(&format!("tvdb://{}", e.tvdb)) == Some(&1)
                     && e.tmdb
                         .as_ref()
@@ -237,6 +235,7 @@ pub(in crate::api) async fn active(
         LEFT JOIN identity_decision last ON last.id=i.last_confirmed_id
         LEFT JOIN decision_part p ON p.decision_id=i.last_confirmed_id AND p.sequence=1
         WHERE e.provider='plex' AND e.instance=? AND e.library=? AND e.external_key=? AND b.active=1
+        AND (s.airdate IS NOT NULL OR last.reason='reviewed_file_title')
         AND (p.story_episode_id IS NULL OR p.story_episode_id=b.story_episode_id
             OR last.reason IN ('episode_review','season_guide'))
         AND (?=0 OR (s.available=1 AND d.state='confirmed' AND d.reason='plex_episode_guid'))";
