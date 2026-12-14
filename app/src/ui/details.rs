@@ -78,7 +78,7 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
         .slug
         .as_ref()
         .map(|key| format!("https://www.animefillerlist.com/shows/{key}"));
-    let public_art = show.guide_art;
+    let saved_guides = ui.data.with_untracked(|d| d.shows.iter().any(|s| !s.plex));
     let poster = show.poster;
     let has_guide = show.slug.is_some();
     let hero = view! {
@@ -96,9 +96,7 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                             view! {
                                 <Poster
                                     poster=poster.clone()
-                                    alternate=public_art
-                                        .clone()
-                                        .or_else(|| info.with(|i| i.image.clone()))
+                                    alternate=info.with(|i| i.image.clone())
                                 />
                             }
                         }}
@@ -108,7 +106,7 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                         <div class="stats">
                             {show.year.map(|year| view! { <span>{year}</span> })}
                             <span>{format!("{} episodes", show.total)}</span>
-                            <span>{if show.plex { "Plex" } else { "AnimeFillerList" }}</span>
+                            <span>{if show.plex { "Plex" } else { "Historical guide" }}</span>
                             {move || {
                                 info.with(|i| i.score)
                                     .map(|score| {
@@ -122,29 +120,12 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                             }}
                         </div>
                         {collection}
-                        {(!show.plex)
-                            .then(move || {
-                                view! {
-                                    <button
-                                        class="secondary refresh-guide"
-                                        disabled=move || ui.busy.get()
-                                        on:click=move |_| {
-                                            ui.import(
-                                                id.get_value().trim_start_matches("guide:").to_owned(),
-                                                None,
-                                            )
-                                        }
-                                    >
-                                        <Icon name="sync" />
-                                        "Refresh guide"
-                                    </button>
-                                }
-                            })}
                     </div>
                 </div>
             </div>
         </div>
-    }.into_any();
+    }
+    .into_any();
     view! {
         {hero}
         <div class="wrap content">
@@ -178,7 +159,7 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                         .map(|url| {
                             view! {
                                 <a href=url target="_blank" rel="noopener noreferrer">
-                                    "AnimeFillerList"
+                                    "Historical source · AnimeFillerList"
                                     <Icon name="external" />
                                 </a>
                             }
@@ -209,8 +190,7 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                         })
                 }}
             </div>
-            {show
-                .plex
+            {(show.plex && saved_guides)
                 .then(move || {
                     view! {
                         <details open=!has_guide && show.eligible == 0 && show.pending_labels == 0 && show.manual_labels == 0>
@@ -219,18 +199,18 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                                     format!("Matched guide · {key}")
                                 } else {
                                     if show.manual_labels > 0 {
-                                        "Using local labels · Link an AnimeFillerList guide".to_owned()
+                                        "Using local labels · Link a saved guide".to_owned()
                                     } else if show.eligible > 0 {
-                                        "Supplemental episode guide · Change guide".to_owned()
+                                        "Historical episode labels · Change guide".to_owned()
                                     } else {
-                                        "No AnimeFillerList guide · Link one manually".to_owned()
+                                        "Link a saved guide".to_owned()
                                     }
                                 }}
                             </summary>
                             <p>
-                                "Choose a saved guide or enter an AnimeFillerList URL. Seiten will keep this match on future syncs."
+                                "Saved guides retain their historical labels. Seiten will keep your selection on future syncs."
                             </p>
-                            <Import show=show.id />
+                            <SavedGuide show=show.id />
                         </details>
                     }
                         .into_any()
@@ -334,12 +314,10 @@ pub(super) fn EpisodeRow(ep: Episode, plex: bool, id: StoredValue<String>) -> im
                         <p>"Filler status unknown · excluded from collections"</p>
                     })}
                     {ep.classification_source.clone().map(|url|view!{
-                        <p><a href=url target="_blank" rel="noreferrer noopener">"Classification source ↗"</a></p>
+                        <p>"Historical label · "<a href=url target="_blank" rel="noreferrer noopener">"Classification source ↗"</a></p>
                     })}
                     {ep.label_review.as_ref().is_some_and(|r|r.file_title_identified).then(||view!{
-                        <p>"Matched the series tag, season, episode and filename title to "
-                            <a href="https://thetvdb.com/series/god-and-heroes/allseasons/official" target="_blank" rel="noreferrer noopener">"TVDB ↗"</a>
-                            ". File contents unverified."</p>
+                        <p>"Historical filename review matched the series, season, episode and title. File contents unverified."</p>
                     })}
                     {ep.plex_identified.then(||view!{
                         <p>"Plex supplied a unique TVDB episode ID."</p>
@@ -439,7 +417,7 @@ fn SeasonGuides(
             }>
                 <label>"Plex season"<input required type="number" min="1" value=season.get_untracked() on:input=move|ev|season.set(event_target_value(&ev)) /></label>
                 <label>"Guide starts at"<input required type="number" min="1" value=first.get_untracked() on:input=move|ev|first.set(event_target_value(&ev)) /></label>
-                <label class="season-source">"Season guide URL or slug"<input required maxlength="300" list="saved-guides" placeholder="Saved guide or show URL" value=input.get_untracked() on:input=move |ev|input.set(event_target_value(&ev)) /></label>
+                <label class="season-source">"Season guide"<GuidePicker input=input label="Season guide" /></label>
                 <button class="primary" disabled=move||ui.busy.get()>"Link season"</button>
             </form>
         </details>

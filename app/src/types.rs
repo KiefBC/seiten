@@ -152,7 +152,6 @@ pub struct Summary {
     pub title: String,
     pub year: Option<i32>,
     pub poster: Option<String>,
-    pub guide_art: Option<String>,
     pub slug: Option<String>,
     pub total: usize,
     pub eligible: usize,

@@ -36,13 +36,11 @@ pub struct AppState {
     /// This is a db pool conn not a single conn
     pub db: DatabaseConnection,
     pub http: Client,
-    refresh: Arc<Mutex<()>>,
     // Serialize library decisions through network waits. The database writer
     // is nested only around mutations, so scanner receipts can still commit.
     library_gate: Arc<Mutex<()>>,
     writer: Arc<Mutex<()>>,
     auditing: Arc<Mutex<()>>,
-    anidb_requests: Arc<Mutex<tokio::time::Instant>>,
     job: Arc<Mutex<Job>>,
     discovery: Arc<api::discovery::Cache>,
     settings: Settings,
@@ -51,11 +49,7 @@ pub struct AppState {
 
 #[cfg(feature = "ssr")]
 impl AppState {
-    pub fn new(
-        leptos_options: LeptosOptions,
-        db: DatabaseConnection,
-        refresh: Arc<Mutex<()>>,
-    ) -> Self {
+    pub fn new(leptos_options: LeptosOptions, db: DatabaseConnection) -> Self {
         let http = Client::builder()
             .user_agent("Seiten/1.0")
             .timeout(std::time::Duration::from_secs(20))
@@ -70,13 +64,11 @@ impl AppState {
             settings: Settings::from_env(&http, &scanner),
             scanner,
             http,
-            refresh,
             job: Default::default(),
-            discovery: Default::default(),
+            discovery: Arc::new(api::discovery::Cache::from_env()),
             library_gate: Default::default(),
             writer: Default::default(),
             auditing: Default::default(),
-            anidb_requests: Arc::new(Mutex::new(tokio::time::Instant::now())),
         }
     }
 }
@@ -177,8 +169,8 @@ async fn sync_status() -> Result<Job, ServerFnError> {
 }
 
 #[server]
-async fn import_guide(input: String, show: Option<String>) -> Result<String, ServerFnError> {
-    Ok(api::library::import(&expect_context::<AppState>(), &input, show).await?)
+async fn link_saved_guide(input: String, show: String) -> Result<String, ServerFnError> {
+    Ok(api::library::link_guide(&expect_context::<AppState>(), &input, &show).await?)
 }
 
 #[server]

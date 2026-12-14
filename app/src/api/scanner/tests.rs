@@ -23,7 +23,6 @@ impl Fixture {
                 .unwrap()
                 .leptos_options,
             db,
-            Default::default(),
         );
         state.scanner = Scanner::parse(
             &serde_json::json!([{"id":"shows","path":self.0,"exclude":["skip"]}]).to_string(),
@@ -650,7 +649,7 @@ async fn v7_upgrade_associates_settled_sidecars_without_opening_media() {
         .execute_unprepared(
             "DROP TABLE hash_job; DROP TABLE observation_content; DROP TABLE media_digest; DROP TABLE media_content;
         DROP TABLE media_stream; DROP TABLE media_probe; DROP TABLE sidecar_link;
-        DELETE FROM identity_migration WHERE version>7;",
+        DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>7;",
         )
         .await
         .unwrap();

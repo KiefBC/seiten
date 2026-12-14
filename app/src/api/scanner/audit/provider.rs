@@ -117,7 +117,7 @@ pub(in crate::api::scanner) fn extract(
     item: &Item,
 ) -> Vec<Part> {
     let mut out = vec![];
-    let reviewed_tvdb = crate::api::identity::file_titles::identify(item);
+    let reviewed_tvdb = item.reviewed_tvdb;
     for v in array(&item.media) {
         let parts = array(&v["Part"]);
         for (i, p) in parts.iter().enumerate() {
@@ -175,11 +175,20 @@ pub(super) async fn fetch(state: &AppState, roots: &[Root]) -> Result<Vec<Part>,
             continue;
         }
         for show in plex.shows(&section).await.map_err(|_| ())? {
-            for item in plex
+            let mut items = plex
                 .episode_parts(&show.rating_key, &section.key)
                 .await
-                .map_err(|_| ())?
-            {
+                .map_err(|_| ())?;
+            crate::api::identity::file_titles::verify(
+                &state.db,
+                [&machine, &section.key, &show.rating_key],
+                &show.title,
+                show.year,
+                &mut items,
+            )
+            .await
+            .map_err(|_| ())?;
+            for item in items {
                 parts.extend(extract(roots, &machine, &section.key, &show, &item));
             }
         }

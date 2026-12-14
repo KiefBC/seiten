@@ -13,6 +13,7 @@ use uuid::Uuid;
 use super::{anidb::normalize_title, matching, plex::Item, resolver::counts};
 use crate::EpisodeType;
 
+pub(super) mod archive;
 pub mod automatic;
 pub(super) mod external;
 pub(super) mod file_titles;
@@ -28,7 +29,7 @@ pub(super) use store::insert;
 pub use store::providers;
 use store::{Decision, Entry, Observation};
 
-/// Called before the title refresh, webhooks or any other writer starts.
+/// Called before webhooks or any other writer starts.
 pub async fn initialize(db: &DatabaseConnection) -> Result<Option<PathBuf>, DbErr> {
     let version = migration::check_version(db).await?;
     if version == migration::LATEST {
@@ -99,7 +100,13 @@ pub async fn initialize(db: &DatabaseConnection) -> Result<Option<PathBuf>, DbEr
         tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(12)")
             .await?;
     }
-    tx.execute_unprepared(migration::LABELS).await?;
+    if version < 13 {
+        tx.execute_unprepared(migration::LABELS).await?;
+        tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(13)")
+            .await?;
+    }
+    tx.execute_unprepared(migration::ARCHIVE).await?;
+    archive::freeze(&tx, version).await?;
     migration::finish(&tx).await?;
     tx.commit().await?;
     Ok(backup)
@@ -288,10 +295,7 @@ async fn publish_show(
                 return decision;
             }
             let Some(date) = item.date else {
-                if file_titles::edition(&show.title, show.year)
-                    && show.slug.is_none()
-                    && !show.pinned
-                {
+                if show.slug.is_none() && !show.pinned {
                     if let Some(story) = external.get(&(item.key.clone(), season, number)) {
                         return Decision::Confirmed {
                             story: story.clone(),

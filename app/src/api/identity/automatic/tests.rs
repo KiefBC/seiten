@@ -62,16 +62,21 @@ fn incomplete_or_incompatible_downloads_are_rejected() {
 }
 
 #[test]
-fn a_failed_or_older_refresh_retains_last_good_catalog() {
+fn local_cache_reads_are_offline_and_leave_the_file_untouched() {
     let dir = std::env::temp_dir().join(format!("seiten-cache-{}", uuid::Uuid::new_v4()));
-    let mut catalog = Catalog::parse(FRIBB, LISTS, BRIDGE).unwrap();
-    catalog.publish(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("public-mappings-v1.json");
+    assert!(Catalog::cached(&dir).is_err());
+    let catalog = Catalog::parse(FRIBB, LISTS, BRIDGE).unwrap();
+    let data = serde_json::to_vec(&catalog).unwrap();
+    std::fs::write(&path, &data).unwrap();
     let first = Catalog::cached(&dir).unwrap();
     assert_eq!(first.lookup(252322, 3, 1, "anidb"), Ok(Some((8550, 137))));
-    catalog.generated = "2026-12-12T00:00:00Z".into();
-    assert!(catalog.publish(&dir).is_err());
-    assert_eq!(Catalog::cached(&dir).unwrap().generated, first.generated);
-    std::fs::remove_file(dir.join("public-mappings-v1.json")).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), data);
+    std::fs::write(&path, b"<html>").unwrap();
+    assert!(Catalog::cached(&dir).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"<html>");
+    std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }
 
@@ -901,7 +906,6 @@ async fn local_review_binds_the_checked_episode_and_survives_offline_until_undo(
             .unwrap()
             .leptos_options,
         db.clone(),
-        Default::default(),
     );
     let mut pending = review_local(&state, None).await.unwrap();
     assert!(review_local(&state, Some(&pending)).await.is_err());
@@ -967,7 +971,6 @@ async fn local_review_preserves_provider_evidence_and_marks_only_the_checked_pos
             .unwrap()
             .leptos_options,
         db,
-        Default::default(),
     );
     let before = catalog.audit(&state.db).await.unwrap();
     let mut rows = review_local(&state, None).await.unwrap();

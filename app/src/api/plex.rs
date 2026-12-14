@@ -87,8 +87,6 @@ pub(super) struct Item {
     pub genres: Vec<Tag>,
     #[serde(rename = "Guid", default, skip_serializing)]
     pub guids: Vec<Guid>,
-    #[serde(rename = "Country", default, skip_serializing)]
-    pub countries: Vec<Tag>,
     // Never persist Plex's full file paths, resource keys or stream URLs.
     #[serde(rename = "Media", default, skip_serializing)]
     pub media: Value,
@@ -102,7 +100,6 @@ pub(super) struct Item {
 
 impl Item {
     pub(super) fn prepare_media(&mut self) {
-        self.reviewed_tvdb = super::identity::file_titles::identify(self);
         self.files = media_files(&self.media.take());
     }
 
@@ -332,6 +329,18 @@ impl Plex {
             }
             UNAVAILABLE
         })?;
+        if r.status().is_success()
+            && r.headers()
+                .get("content-type")
+                .and_then(|h| h.to_str().ok())
+                .is_some_and(|h| {
+                    let mime = h.split(';').next().unwrap_or_default().trim();
+                    mime.eq_ignore_ascii_case("text/html")
+                        || mime.eq_ignore_ascii_case("application/xhtml+xml")
+                })
+        {
+            return Err(INVALID);
+        }
         match r.status().as_u16() {
             200..=299 => Ok(r),
             401 | 403 => Err(Error(
@@ -347,8 +356,11 @@ impl Plex {
     }
 
     async fn json(request: RequestBuilder) -> Result<Container> {
-        Ok(Self::send(request.header("Accept", "application/json"))
-            .await?
+        let response = Self::send(request.header("Accept", "application/json")).await?;
+        if !super::json_response(&response) {
+            return Err(INVALID);
+        }
+        Ok(response
             .json::<Envelope>()
             .await
             .map_err(|_| INVALID)?
@@ -464,8 +476,18 @@ impl Plex {
         .await
     }
 
-    pub async fn episodes(&self, id: &str, section: &str) -> Result<Vec<Item>> {
+    pub async fn episodes(
+        &self,
+        db: &sea_orm::DatabaseConnection,
+        machine: &str,
+        id: &str,
+        section: &str,
+        title: &str,
+        year: Option<i32>,
+    ) -> Result<Vec<Item>> {
         let mut items = self.episode_parts(id, section).await?;
+        super::identity::file_titles::verify(db, [machine, section, id], title, year, &mut items)
+            .await?;
         for episode in &mut items {
             episode.prepare_media();
         }

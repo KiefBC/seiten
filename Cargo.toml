@@ -35,14 +35,12 @@ wasm-bindgen = "=0.2.106"
 sea-orm = { version = "2.0", default-features = false, features = [ "sqlx-sqlite", "runtime-tokio", "macros", "with-uuid", "with-json", "with-chrono", "schema-sync", "entity-registry" ] }
 dotenvy = "0.15"
 reqwest = { version = "0.13.1", features = ["json", "gzip", "query"] }
-scraper = "0.25.0"
 url = "2.5.7"
 serde = { version = "1.0.228", features = ["derive"] }
 uuid = { version = "1.11.0", features = ["v4", "serde", "js"] }
 chrono = { version = "0.4.42", features = ["serde"] }
 reactive_stores = "0.3.1"
 quick-xml = {  version = "0.41", features = ["serialize"] }
-flate2 = "1.1"
 serde_json = "1"
 subtle = "2.6"
 

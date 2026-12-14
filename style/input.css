@@ -113,7 +113,6 @@ h2 { font-size: 1.6rem; font-weight: 800; letter-spacing: -.04em; line-height: 1
 .cover::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px #d5eaff1c }
 .card:not(:disabled):hover .cover { transform: translateY(-4px); box-shadow: 0 10px 30px #0006 }
 .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover }
-.featured .cover { aspect-ratio: 4/5 }
 .corner { position: absolute; right: 10px; top: 10px; background: #040b1eb8; color: white; backdrop-filter: blur(10px); border-radius: 9px; display: grid; place-items: center; font-weight: 750; font-size: .77rem; padding: 6px; min-width: 32px; height: 32px }
 .card:hover .corner { background: var(--sea); color: var(--ink) }
 .fallback { background: linear-gradient(#13285c88,#060f30a1),url("/moonrise.webp") 75% center/cover }
@@ -179,8 +178,6 @@ li strong { font-weight: 650; font-size: .96rem; overflow-wrap: anywhere }
 @media (max-width: 1100px) {
   .wrap { width: 91% }
   .grid { grid-template-columns: repeat(4,minmax(0,1fr)) }
-  .featured { grid-template-columns: repeat(3,minmax(0,1fr)) }
-  .featured .cover { aspect-ratio: 1 }
   .hero { background-position: 58% center }
 }
 @media (max-width: 1250px) {
@@ -222,7 +219,6 @@ li strong { font-weight: 650; font-size: .96rem; overflow-wrap: anywhere }
   .intro a { color: white; text-shadow: 0 1px 4px #000 }
   .content { padding-top: 18px }
   .grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px 14px }
-  .featured .cover { aspect-ratio: 4/5 }
   .toolbar { margin-bottom: 18px }
   h2 { font-size: 1.32rem }
   .card strong { font-size: .95rem; margin-top: 8px }
@@ -334,7 +330,6 @@ footer a { color: var(--sea) }
 .identity h1 { max-width: 85%; text-shadow: 0 2px 16px #040d25ab }
 .score { display: inline-flex; align-items: center; gap: 5px; color: #fff1ce; font-size: .93rem; font-weight: 750 }
 .exports { display: grid; gap: 12px }
-.exports + .refresh-guide { margin-top: 12px }
 .source-links { display: flex; gap: 10px; flex-wrap: wrap }
 .source-links:not(:empty) { margin-bottom: 22px }
 .source-links a {
@@ -700,7 +695,9 @@ body:has(#site-menu[open]) { overflow: hidden }
 .season-guides form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; width:min(100%,720px) }
 .season-guides label { display:block; padding:10px 13px 0; min-width:0 }
 .season-guides input { min-height:36px; display:block }
-.season-source { grid-column:1/-1 }
+.season-source { grid-column:1/-1; min-width:0 }
+.saved-guide select, .season-source select { display:block; width:100%; min-width:0; max-width:100%; background:var(--ink); color:var(--paper); padding:8px; border:1px solid var(--line); border-radius:8px }
+.saved-guide select:focus-visible, .season-source select:focus-visible { outline:2px solid currentColor }
 .season-guides form button { justify-self:start; grid-column:1/-1 }
 .season-link { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px; width:min(100%,720px) }
 .season-link a { color:var(--sea); overflow-wrap:anywhere }

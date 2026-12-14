@@ -7,48 +7,6 @@ use sea_orm::{ConnectionTrait, DatabaseTransaction, DbErr, FromQueryResult};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
-struct Dispute {
-    tvdb: &'static str,
-    year: i32,
-    season: i32,
-    number: i32,
-    explanation: &'static str,
-    guide: &'static str,
-    dissent: &'static str,
-}
-
-// Register only competing, independently checked claims. Lack of a guide
-// alone belongs in the Unknown list and never generates an alert.
-const BASILISK: Dispute = Dispute {
-    tvdb: "298175",
-    year: 2005,
-    season: 1,
-    number: 10,
-    explanation: "The guide lists this episode as Canon. A second source describes it as a recap.",
-    guide: "https://www.animeguias.com/anime/basilisk-kouga-ninpou-chou",
-    dissent: "https://iridiumeye.wordpress.com/2025/12/06/basilisk-2005-anime-series-review/",
-};
-const PHANTOM: Dispute = Dispute {
-    tvdb:"764151",year:2009,season:1,number:11,
-    explanation:"The chart marks a recap. The episode summary also describes a time jump and new story material.",
-    guide:"https://fillercharts.com/anime/phantom-requiem/",
-    dissent:"https://en.wikipedia.org/wiki/List_of_Phantom%3A_Requiem_for_the_Phantom_episodes",
-};
-const DISPUTES: &[Dispute]=&[BASILISK,Dispute{
-    tvdb:"303383",number:16,
-    explanation:"The guide lists this episode as Canon. A second source describes it as a filler flashback.",
-    ..BASILISK
-},Dispute {
-    tvdb:"310041",year:2005,season:2,number:16,
-    explanation:"One guide lists Appa’s Lost Days as filler. Another treats it as essential to the story.",
-    guide:"https://www.epicdope.com/complete-avatar-the-last-airbender-filler-guide-to-enjoy-the-story/",
-    dissent:"https://arcline.watch/paths/avatar-complete?depth=optional",
-}, PHANTOM, Dispute {
-    tvdb:"1012931", number:19,
-    explanation:"The chart marks a recap. The episode summary also describes new scenes.",
-    ..PHANTOM
-}];
-
 #[derive(Default)]
 pub(super) struct Labels(HashMap<String, Evidence>);
 
@@ -69,9 +27,12 @@ struct Evidence {
     saved: Option<String>,
     kind: Option<String>,
     generation: i64,
+    dispute: Option<String>,
+    #[sea_orm(skip)]
+    conflict: Option<LabelConflict>,
 }
 
-fn kind(value: &str) -> Option<EpisodeType> {
+pub(super) fn kind(value: &str) -> Option<EpisodeType> {
     use EpisodeType::*;
     Some(match value {
         "Canon" => Canon,
@@ -91,21 +52,6 @@ fn digest(value: impl serde::Serialize) -> String {
 }
 
 impl Evidence {
-    fn conflict(&self) -> Option<LabelConflict> {
-        let tvdb = self.tvdb.as_deref()?;
-        let dispute = DISPUTES.iter().find(|d| {
-            self.year == Some(d.year)
-                && self.season == d.season
-                && self.number == d.number
-                && tvdb == d.tvdb
-        })?;
-        Some(LabelConflict {
-            explanation: dispute.explanation.into(),
-            guide: dispute.guide.into(),
-            dissent: dispute.dissent.into(),
-        })
-    }
-
     fn fingerprint(&self, ep: &Episode, review: &LabelReview) -> String {
         // Exclude unrelated additions to the season and file replacements.
         digest((
@@ -136,7 +82,7 @@ impl Evidence {
             file_title_identified: valid && self.reason == "reviewed_file_title",
             automatic: ep.kind,
             manual: self.kind.as_deref().and_then(kind),
-            conflict: self.conflict(),
+            conflict: self.conflict.clone(),
             stale: false,
             token: None,
         };
@@ -199,21 +145,23 @@ pub(super) async fn load(
     only: Option<&str>,
 ) -> std::result::Result<(), DbErr> {
     if db
-        .query_one_raw(sql("SELECT 1 FROM identity_migration WHERE version=13", []))
+        .query_one_raw(sql(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_episode'",
+            [],
+        ))
         .await?
         .is_none()
     {
         return Ok(());
     }
-    // Whole-library views need only conflicts and saved decisions. Detail
+    // Whole-library views need conflicts, filename reviews and saved decisions. Detail
     // loads also prepare one-use review tokens for other confirmed episodes.
-    let placeholders = vec!["?"; DISPUTES.len()].join(",");
-    let query=format!("SELECT h.rating_key show_key,s.source_key item_key,s.id source,h.title,h.year,h.slug,d.reason,
+    let query="SELECT h.rating_key show_key,s.source_key item_key,s.id source,h.title,h.year,h.slug,d.reason,
         CAST(pos.season_key AS INTEGER) season,pos.number,b.tvdb,b.tmdb,
         CASE WHEN d.state='confirmed' AND (d.reason NOT IN ('plex_episode_guid','reviewed_file_title') OR b.active=1)
             AND NOT EXISTS(SELECT 1 FROM decision_part x WHERE x.decision_id=d.id AND x.sequence>1)
             THEN p.story_episode_id END story,
-        l.evidence saved,l.kind,coalesce(l.id,0) generation
+        l.evidence saved,l.kind,coalesce(l.id,0) generation,r.conflict dispute
         FROM plex_shows h JOIN source_entry e ON e.provider='plex' AND e.instance=h.machine
             AND e.library=h.section AND e.external_key=h.rating_key AND h.title=e.title AND h.year IS e.edition_year
         JOIN source_episode s ON s.entry_id=e.id AND s.available=1 AND s.key_kind='rating_key'
@@ -225,19 +173,22 @@ pub(super) async fn load(
         LEFT JOIN episode_binding b ON b.source_episode_id=s.id AND b.active=1
             AND b.season=CAST(pos.season_key AS INTEGER) AND b.number=pos.number AND b.story_episode_id=p.story_episode_id
         LEFT JOIN episode_label l ON l.id=(SELECT max(id) FROM episode_label WHERE source_episode_id=s.id)
-        WHERE h.rating_key=? OR (? IS NULL AND (l.kind IS NOT NULL OR b.tvdb IN ({placeholders})))");
-    let values = [only.into(), only.into()]
-        .into_iter()
-        .chain(DISPUTES.iter().map(|d| sea_orm::Value::from(d.tvdb)));
+        LEFT JOIN legacy_episode a ON a.source_episode_id=s.id AND a.story_episode_id=b.story_episode_id
+            AND a.title=h.title AND a.edition_year=h.year AND a.tvdb=b.tvdb
+        LEFT JOIN legacy_record r ON r.tvdb=a.tvdb AND r.season=b.season AND r.number=b.number
+            AND r.edition_year=h.year
+        WHERE h.rating_key=? OR (? IS NULL AND (l.kind IS NOT NULL OR r.conflict IS NOT NULL OR d.reason='reviewed_file_title'))";
     for row in db
-        .query_all_raw(sea_orm::Statement::from_sql_and_values(
-            sea_orm::DbBackend::Sqlite,
-            query,
-            values,
-        ))
+        .query_all_raw(sql(query, [only.into(), only.into()]))
         .await?
     {
-        let e = Evidence::from_query_result(&row, "")?;
+        let mut e = Evidence::from_query_result(&row, "")?;
+        e.conflict = e
+            .dispute
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| DbErr::Custom("Invalid archived dispute".into()))?;
         shows
             .entry(e.show_key.clone())
             .or_default()

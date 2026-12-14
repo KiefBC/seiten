@@ -43,11 +43,7 @@ pub(super) fn Discover(shows: Vec<Summary>) -> impl IntoView {
                         <Shelf upcoming=false loading=loading shows=data.recommendations />
                     }
                 }} <Preview library=true shows=library />
-                {if guides.is_empty() {
-                    view! { <Featured guides=false /> }.into_any()
-                } else {
-                    view! { <Preview library=false shows=guides /> }.into_any()
-                }}
+                {(!guides.is_empty()).then(|| view! { <Preview library=false shows=guides /> })}
                 <footer>
                     "Schedule, ratings and recommendations from "
                     <a href="https://anilist.co/" target="_blank" rel="noopener noreferrer">

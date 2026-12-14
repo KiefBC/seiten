@@ -870,7 +870,7 @@ async fn upgrade_from_v2_keeps_provider_decisions_and_adds_season_scope() {
     let links = value(&db, LINKS).await;
     remove_scanner_tables(&db).await;
     db.execute_unprepared(
-        "DROP TABLE episode_binding; DROP TABLE IF EXISTS episode_review; DROP TABLE IF EXISTS season_guide; DELETE FROM identity_migration WHERE version>2",
+        "DROP TABLE episode_binding; DROP TABLE IF EXISTS episode_review; DROP TABLE IF EXISTS season_guide; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>2",
     )
     .await
     .unwrap();
@@ -1379,7 +1379,7 @@ async fn hunter_v3_upgrade_keeps_saved_seasons() {
     let rule = value(&db, "SELECT rule_id FROM season_guide").await;
     remove_scanner_tables(&db).await;
     db.execute_unprepared(
-        "DROP TABLE episode_binding; DROP TABLE episode_review; DELETE FROM identity_migration WHERE version>=4",
+        "DROP TABLE episode_binding; DROP TABLE episode_review; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>=4",
     )
     .await
     .unwrap();
@@ -1625,7 +1625,7 @@ async fn episode_guid_upgrade_keeps_existing_links() {
     let before = value(&db, LINKS).await;
     remove_scanner_tables(&db).await;
     db.execute_unprepared(
-        "DROP TABLE IF EXISTS episode_binding; DELETE FROM identity_migration WHERE version>4",
+        "DROP TABLE IF EXISTS episode_binding; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>4",
     )
     .await
     .unwrap();
@@ -1720,7 +1720,7 @@ async fn special_guid_preserves_regular_v5_bindings_and_does_not_create_guide_po
     initialize(&db).await.unwrap();
     remove_scanner_tables(&db).await;
     db.execute_unprepared(
-        "DROP TABLE episode_binding; DELETE FROM identity_migration WHERE version>5",
+        "DROP TABLE episode_binding; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>5",
     )
     .await
     .unwrap();
@@ -1777,7 +1777,6 @@ async fn special_guid_preserves_regular_v5_bindings_and_does_not_create_guide_po
             .unwrap()
             .leptos_options,
         db.clone(),
-        Default::default(),
     );
     let episodes = crate::api::library::detail(&state, "show").await.unwrap();
     let special = episodes.iter().find(|e| e.season == Some(0)).unwrap();
@@ -1799,7 +1798,7 @@ async fn scanner_upgrade_keeps_v6_bindings_in_place_and_rolls_back_conflicts() {
     remove_scanner_tables(&db).await;
     db.execute_unprepared(
         "
-        DELETE FROM identity_migration WHERE version>6;
+        DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>6;
         CREATE INDEX preserve_v6 ON episode_binding(season);
         CREATE TABLE media_job (unexpected TEXT);
     ",
@@ -1821,7 +1820,7 @@ async fn scanner_upgrade_keeps_v6_bindings_in_place_and_rolls_back_conflicts() {
     );
     db.execute_unprepared("DROP TABLE media_job").await.unwrap();
     initialize(&db).await.unwrap();
-    assert_eq!(value(&db, "SELECT group_concat(version, ',') FROM (SELECT version FROM identity_migration ORDER BY version)").await, "1,2,3,4,5,6,7,8,9,10,11,12,13");
+    assert_eq!(value(&db, "SELECT group_concat(version, ',') FROM (SELECT version FROM identity_migration ORDER BY version)").await, "1,2,3,4,5,6,7,8,9,10,11,12,13,14");
     assert_eq!(
         value(
             &db,
@@ -1866,7 +1865,7 @@ async fn probe_upgrade_preserves_v7_and_rolls_back_partial_schema() {
         "DROP TABLE hash_job; DROP TABLE observation_content; DROP TABLE media_digest; DROP TABLE media_content;
         DROP TABLE IF EXISTS media_stream;
         DROP TABLE IF EXISTS media_probe; DROP TABLE IF EXISTS sidecar_link;
-        DELETE FROM identity_migration WHERE version>7;
+        DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>7;
         INSERT INTO media_root(id,config_digest) VALUES('local','original');
         CREATE TABLE media_stream (unexpected TEXT);",
     )
@@ -1908,7 +1907,7 @@ async fn content_upgrade_is_atomic_and_preserves_v8() {
     db.execute_unprepared(
         "DROP TABLE IF EXISTS hash_job; DROP TABLE IF EXISTS observation_content;
         DROP TABLE IF EXISTS media_digest; DROP TABLE IF EXISTS media_content;
-        DELETE FROM identity_migration WHERE version>8;
+        DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>8;
         INSERT INTO media_root(id,config_digest) VALUES('keep','original');
         CREATE TABLE hash_job(unexpected TEXT);",
     )
@@ -1947,7 +1946,7 @@ async fn evidence_upgrade_rolls_back_and_preserves_v9() {
     let links = value(&db, LINKS).await;
     super::drop_evidence(&db).await;
     db.execute_unprepared(
-        "DELETE FROM identity_migration WHERE version>9;
+        "DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>9;
         INSERT INTO media_content VALUES('keep',42,'blake3','example');
         CREATE TABLE media_claim(unexpected TEXT);",
     )
@@ -1986,7 +1985,7 @@ async fn notification_upgrade_rolls_back_and_preserves_v10() {
     db.execute_unprepared(
         "DROP TABLE episode_label; DROP TABLE unlisted_review; DROP TABLE unlisted_candidate; DROP TABLE unlisted_comparison;
         DROP TABLE media_change; DROP TABLE media_target_run; DROP TABLE media_delivery;
-      DROP TABLE IF EXISTS media_signal; DELETE FROM identity_migration WHERE version>10;
+      DROP TABLE IF EXISTS media_signal; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>10;
       INSERT INTO media_audit VALUES('snapshot','config',12,0,1);
       CREATE TABLE media_signal(unexpected TEXT);",
     )
@@ -2028,7 +2027,7 @@ async fn unlisted_upgrade_rolls_back_and_preserves_v11() {
     db.execute_unprepared(
         "DROP TABLE episode_label; DROP TABLE IF EXISTS unlisted_review;
         DROP TABLE IF EXISTS unlisted_candidate; DROP TABLE IF EXISTS unlisted_comparison;
-        DELETE FROM identity_migration WHERE version>11;
+        DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>11;
         INSERT INTO media_audit VALUES('snapshot','config',12,0,1);
         CREATE TABLE unlisted_review(unexpected TEXT);",
     )
@@ -2083,6 +2082,39 @@ async fn supplemental_classification_requires_current_exact_evidence_and_never_i
     let tx = db.begin().await.unwrap();
     evidence.apply(&tx).await.unwrap();
     tx.commit().await.unwrap();
+    // A new installation must never apply a bundled editorial range.
+    assert_eq!(classify(&items).await.kind, EpisodeType::Unknown);
+    upgrade_snapshot(&db).await;
+    assert!(archive::unlinked(&db, "server")
+        .await
+        .unwrap()
+        .contains("show"));
+    assert!(archive::unlinked(&db, "other").await.unwrap().is_empty());
+    assert_eq!(
+        value(&db, "SELECT effective FROM legacy_episode").await,
+        "Canon"
+    );
+    assert_eq!(
+        value(&db, "SELECT CAST(count(*) AS TEXT) FROM legacy_record").await,
+        "1919"
+    );
+    assert_eq!(
+        value(
+            &db,
+            "SELECT CAST(count(*) AS TEXT) FROM legacy_record WHERE conflict IS NOT NULL"
+        )
+        .await,
+        "5"
+    );
+    assert_eq!(
+        value(
+            &db,
+            "SELECT CAST(count(*) AS TEXT) FROM legacy_record WHERE filename IS NOT NULL"
+        )
+        .await,
+        "24"
+    );
+    assert_eq!(value(&db, "SELECT CAST(count(*) AS TEXT) FROM legacy_record WHERE citation LIKE '%fillercharts.com%'").await, "275");
     let routes = seasons::for_show(&db, "show").await.unwrap();
     assert!(routes.evidence_current(&items));
     let mut extra: Vec<Item> = serde_json::from_str(&show.episodes).unwrap();
@@ -2125,14 +2157,17 @@ async fn classification_upgrade_rolls_back_and_preserves_v12() {
     legacy(&db).await;
     initialize(&db).await.unwrap();
     let links = value(&db, LINKS).await;
-    db.execute_unprepared("DROP TABLE IF EXISTS episode_label; DELETE FROM identity_migration WHERE version>12; CREATE TABLE episode_label (bad TEXT)").await.unwrap();
+    db.execute_unprepared("DROP TABLE IF EXISTS episode_label; DROP TABLE IF EXISTS legacy_episode; DROP TABLE IF EXISTS legacy_record; DELETE FROM identity_migration WHERE version>12; CREATE TABLE episode_label (bad TEXT)").await.unwrap();
     assert!(initialize(&db).await.is_err());
     assert_eq!(migration::check_version(&db).await.unwrap(), 12);
     db.execute_unprepared("DROP TABLE episode_label")
         .await
         .unwrap();
     initialize(&db).await.unwrap();
-    assert_eq!(migration::check_version(&db).await.unwrap(), 13);
+    assert_eq!(
+        migration::check_version(&db).await.unwrap(),
+        migration::LATEST
+    );
     assert_eq!(value(&db, LINKS).await, links);
     assert!(initialize(&db).await.unwrap().is_none());
     migration::check_integrity(&db).await.unwrap();
@@ -2180,12 +2215,43 @@ async fn label_review_rejects_stale_requests_and_fails_closed_when_evidence_chan
     assert!(ep.kind.collection_eligible(ep.season));
     assert_eq!(ep.absolute, None);
     let prev = ep.label_review.unwrap().token.unwrap();
+    upgrade_snapshot(&db).await;
+    assert_eq!(
+        value(&db, "SELECT effective FROM legacy_episode LIMIT 1").await,
+        "Mixed"
+    );
+    assert_eq!(
+        classify(&items).await.label_review.unwrap().token.unwrap(),
+        prev
+    );
     items[0].title = "Replaced".into();
     assert!(save(&items, &prev, "Canon").await.is_err());
     let changed = classify(&items).await;
     assert_eq!(changed.kind, EpisodeType::Unknown);
     let review = changed.label_review.unwrap();
     assert!(review.stale && review.pending());
+    // A prior installation can contain a stale decision. Preserve its history
+    // and effective Unknown even though the old label still says Mixed.
+    db.execute_raw(store::sql(
+        "UPDATE plex_shows SET episodes=?",
+        [serde_json::to_string(&items).unwrap().into()],
+    ))
+    .await
+    .unwrap();
+    upgrade_snapshot(&db).await;
+    assert_eq!(
+        value(&db, "SELECT effective FROM legacy_episode").await,
+        "Unknown"
+    );
+    assert_eq!(
+        value(
+            &db,
+            "SELECT json_extract(evidence,'$.manual') FROM legacy_episode"
+        )
+        .await,
+        "Mixed"
+    );
+    assert!(classify(&items).await.label_review.unwrap().stale);
     save(&items, &review.token.unwrap(), "Filler")
         .await
         .unwrap();
@@ -2195,7 +2261,10 @@ async fn label_review_rejects_stale_requests_and_fails_closed_when_evidence_chan
     save(&items, &ep.label_review.unwrap().token.unwrap(), "Reset")
         .await
         .unwrap();
-    assert_eq!(classify(&items).await.kind, EpisodeType::Unknown);
+    upgrade_snapshot(&db).await;
+    let reset = classify(&items).await;
+    assert_eq!(reset.kind, EpisodeType::Unknown);
+    assert!(reset.label_review.unwrap().manual.is_none());
     assert_eq!(value(&db, LINKS).await, before);
     assert_eq!(
         value(&db, "SELECT CAST(count(*) AS TEXT) FROM episode_label").await,
@@ -2236,6 +2305,50 @@ async fn reviewed_filename_binding_requires_corroboration_and_survives_only_unch
     };
     assert!(evidence(&page).await.is_empty());
     page[0].media = serde_json::json!([{"Part":[{"file":"/fixture/Blood of Zeus (2020) {tvdb-361140}/Season 01/Blood of Zeus (2020) - S01E01 - 001 - A Call to Arms [HD].mkv"}]}]);
+    file_titles::verify(
+        &db,
+        ["server", "section", "show"],
+        &show.title,
+        show.year,
+        &mut page,
+    )
+    .await
+    .unwrap();
+    assert_eq!(page[0].reviewed_tvdb, None);
+    // Recreate an already approved v13 story. The filename alone cannot bind it.
+    db.execute_unprepared("UPDATE identity_decision SET state='confirmed',reason='reviewed_file_title'
+      WHERE source_episode_id=(SELECT id FROM source_episode WHERE source_key='item');
+      INSERT INTO episode_binding SELECT id,(SELECT id FROM story_episode LIMIT 1),'11595214',NULL,1,1,1 FROM source_episode WHERE source_key='item';
+      INSERT INTO decision_part SELECT c.decision_id,1,b.story_episode_id FROM current_identity c JOIN episode_binding b USING(source_episode_id);
+      UPDATE current_identity SET last_confirmed_id=decision_id WHERE source_episode_id IN (SELECT source_episode_id FROM episode_binding)").await.unwrap();
+    upgrade_snapshot(&db).await;
+    assert_eq!(
+        value(
+            &db,
+            "SELECT CAST(json_extract(evidence,'$.file_title') AS TEXT) FROM legacy_episode"
+        )
+        .await,
+        "1"
+    );
+    file_titles::verify(
+        &db,
+        ["server", "other", "show"],
+        &show.title,
+        show.year,
+        &mut page,
+    )
+    .await
+    .unwrap();
+    assert_eq!(page[0].reviewed_tvdb, None);
+    file_titles::verify(
+        &db,
+        ["server", "section", "show"],
+        &show.title,
+        show.year,
+        &mut page,
+    )
+    .await
+    .unwrap();
     page[0].prepare_media();
     let story = evidence(&page).await;
     assert_eq!(story.len(), 1);
@@ -2249,6 +2362,15 @@ async fn reviewed_filename_binding_requires_corroboration_and_survives_only_unch
     assert!(!ep.plex_identified);
     assert!(!serde_json::to_string(&page).unwrap().contains("fixture"));
     page[0].media = serde_json::json!([{"Part":[{"file":"/fixture/Blood of Zeus (2020) {tvdb-361140}/Season 01/Blood of Zeus (2020) - S01E01 - 001 - The Raid [HD].mkv"}]}]);
+    file_titles::verify(
+        &db,
+        ["server", "section", "show"],
+        &show.title,
+        show.year,
+        &mut page,
+    )
+    .await
+    .unwrap();
     page[0].prepare_media();
     assert!(!links.evidence_current(&page));
     assert!(evidence(&page).await.is_empty());
@@ -2259,5 +2381,43 @@ async fn reviewed_filename_binding_requires_corroboration_and_survives_only_unch
             .classify(&page, &[])[0]
             .kind,
         EpisodeType::Unknown
+    );
+}
+
+#[tokio::test]
+async fn offline_archive_is_empty_on_fresh_install_and_versions_the_upgrade() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    initialize(&db).await.unwrap();
+    assert_eq!(migration::check_version(&db).await.unwrap(), 14);
+    assert_eq!(
+        value(&db, "SELECT CAST(count(*) AS TEXT) FROM legacy_episode").await,
+        "0"
+    );
+    assert_eq!(
+        value(&db, "SELECT CAST(count(*) AS TEXT) FROM legacy_record").await,
+        "0"
+    );
+}
+
+async fn upgrade_snapshot(db: &DatabaseConnection) {
+    db.execute_unprepared("DROP TABLE legacy_episode; DROP TABLE legacy_record; DELETE FROM identity_migration WHERE version=14").await.unwrap();
+    let before = value(db, LINKS).await;
+    initialize(db).await.unwrap();
+    assert!(initialize(db).await.unwrap().is_none());
+    assert_eq!(value(db, LINKS).await, before);
+}
+#[tokio::test]
+async fn failed_archive_leaves_v13_retryable() {
+    let db = migrated().await;
+    db.execute_unprepared("DROP TABLE legacy_episode; DROP TABLE legacy_record; DELETE FROM identity_migration WHERE version=14; UPDATE plex_shows SET episodes='invalid'").await.unwrap();
+    assert!(initialize(&db).await.is_err());
+    assert_eq!(migration::check_version(&db).await.unwrap(), 13);
+    assert_eq!(
+        value(
+            &db,
+            "SELECT CAST(count(*) AS TEXT) FROM sqlite_master WHERE name LIKE 'legacy_%'"
+        )
+        .await,
+        "0"
     );
 }

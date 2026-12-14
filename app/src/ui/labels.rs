@@ -17,7 +17,7 @@ pub(super) fn ReviewAlert<'a>(shows: &'a [Summary]) -> impl IntoView {
         view!{
             <aside class="wrap review-alert" aria-label="Episode review" aria-live="polite">
                 <div><strong>{heading}</strong>
-                <p>"Sources disagree or a saved label needs checking. These episodes are excluded from collections."</p></div>
+                <p>"Historical sources disagree or a saved label needs checking. These episodes are excluded from collections."</p></div>
                 <div class="review-links">{links}</div>
             </aside>
         }.into_any()
@@ -73,7 +73,7 @@ pub(super) fn LabelEditor(review: LabelReview, id: StoredValue<String>) -> impl 
     let heading = if stale {
         "Evidence changed"
     } else if review.pending() {
-        "Sources disagree"
+        "Historical sources disagree"
     } else if manual.is_some() {
         "Your label"
     } else {

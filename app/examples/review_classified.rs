@@ -35,7 +35,6 @@ async fn main() -> Result<(), &'static str> {
             .map_err(|_| "Invalid server configuration")?
             .leptos_options,
         db,
-        Default::default(),
     );
     let rows = review_local(&state, checked.as_deref())
         .await
