@@ -80,16 +80,59 @@ pub(super) struct Guide {
 }
 
 pub(super) struct Entry {
+    pub raw_label: String,
     pub title: String,
     pub kind: EpisodeType,
     pub date: Option<NaiveDate>,
 }
 
 pub(super) async fn download(state: &AppState, key: &str) -> Result<Guide> {
-    parse(&page(state, &format!("{BASE}/{}", slug(key)?)).await?)
+    let key = slug(key)?;
+    parse_guide(key, &page(state, &format!("{BASE}/{key}")).await?)
 }
 
-fn parse(body: &str) -> Result<Guide> {
+// The international Kai list prints two distinct episodes as 128.
+// Only repair the verified source signatures. A changed or corrected
+// listing must go through ordinary duplicate handling.
+fn repair_kai(rows: &mut [(i32, Entry)]) {
+    let indices = |rows: &[(i32, Entry)], n| {
+        rows.iter()
+            .enumerate()
+            .filter_map(|(i, (num, _))| (*num == n).then_some(i))
+            .collect::<Vec<_>>()
+    };
+    if let [i] = indices(rows, 119)[..] {
+        let ep = &rows[i].1;
+        if ep.title == "Enter the Headliner! The Looming Demon King!"
+            && ep.date == NaiveDate::from_ymd_opt(2014, 6, 6)
+            && !rows
+                .iter()
+                .any(|(_, ep)| ep.date == NaiveDate::from_ymd_opt(2014, 7, 6))
+        {
+            rows[i].1.date = NaiveDate::from_ymd_opt(2014, 7, 6);
+        }
+    }
+    let [a, b] = indices(rows, 128)[..] else {
+        return;
+    };
+    if !indices(rows, 139).is_empty() {
+        return;
+    }
+    for (first, second) in [(a, b), (b, a)] {
+        let early = &rows[first].1;
+        let late = &rows[second].1;
+        if early.title == "A Nightmare Revisited: The Immortal Monster Majin Buu!"
+            && early.date == NaiveDate::from_ymd_opt(2014, 9, 14)
+            && late.title == "Who Will Defeat Majin Buu? The Mightiest of Men Moves Out!"
+            && late.date == NaiveDate::from_ymd_opt(2014, 11, 30)
+        {
+            rows[second].0 = 139;
+            break;
+        }
+    }
+}
+
+fn parse_guide(key: &str, body: &str) -> Result<Guide> {
     let dom = Html::parse_document(body);
     let selector = |s: &str| Selector::parse(s).unwrap();
     let heading = dom
@@ -103,6 +146,7 @@ fn parse(body: &str) -> Result<Guide> {
         .trim_end_matches(" Filler List")
         .trim()
         .to_string();
+    let mut rows = vec![];
     let mut episodes = BTreeMap::new();
     let mut ambiguous = std::collections::HashSet::new();
     let [number, name, kind, date] = ["td.Number", "td.Title", "td.Type", "td.Date"].map(selector);
@@ -126,17 +170,25 @@ fn parse(body: &str) -> Result<Guide> {
         if num == 0 {
             continue;
         }
+        let raw_label = field(&kind);
         let entry = Entry {
             title: field(&name),
             date: NaiveDate::parse_from_str(&field(&date), "%Y-%m-%d").ok(),
-            kind: match field(&kind).as_str() {
+            kind: match raw_label.as_str() {
                 "Manga Canon" => EpisodeType::Canon,
                 "Anime Canon" => EpisodeType::AnimeCanon,
                 "Filler" => EpisodeType::Filler,
                 "Mixed Canon/Filler" => EpisodeType::Mixed,
                 _ => EpisodeType::Unknown,
             },
+            raw_label,
         };
+        rows.push((num, entry));
+    }
+    if key == "dragon-ball-z-kai" && title == "Dragon Ball Z Kai" {
+        repair_kai(&mut rows);
+    }
+    for (num, entry) in rows {
         if episodes.insert(num, entry).is_some() {
             ambiguous.insert(num);
         }
@@ -151,6 +203,7 @@ fn parse(body: &str) -> Result<Guide> {
             number,
             Entry {
                 title: "Conflicting guide entries".into(),
+                raw_label: String::new(),
                 kind: EpisodeType::Unknown,
                 date: None,
             },
@@ -183,6 +236,17 @@ pub(super) async fn save(
         .filter(series::Column::Slug.eq(key))
         .one(&tx)
         .await?;
+    // A fresh title dump must not silently relink a saved edition.
+    if existing
+        .as_ref()
+        .and_then(|s| s.anidb_id)
+        .zip(aid)
+        .is_some_and(|(old, new)| old != new)
+    {
+        return Err(Error(
+            "The AniDB series changed. Kept the saved guide and its link.",
+        ));
+    }
     let new = existing.is_none();
     let mut show = existing
         .map(series::ActiveModel::from)
@@ -218,10 +282,12 @@ pub(super) async fn save(
             "The new guide looks incomplete. Kept the saved version.",
         ));
     }
+    let mut raw_labels = HashMap::new();
     let models: Vec<_> = guide
         .episodes
         .into_iter()
         .map(|(number, entry)| {
+            raw_labels.insert(number, entry.raw_label);
             let prior = old.remove(&number);
             let mut row =
                 prior
@@ -249,6 +315,7 @@ pub(super) async fn save(
             .exec(&tx)
             .await?;
     }
+    super::identity::sync_guide(&tx, &show, raw_labels).await?;
     tx.commit().await?;
     Ok(show)
 }
@@ -256,6 +323,10 @@ pub(super) async fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse(body: &str) -> Result<Guide> {
+        parse_guide("test", body)
+    }
 
     #[test]
     fn only_animefillerlist_show_pages() {
@@ -282,6 +353,61 @@ mod tests {
 
     fn fixture(num: &str, kind: &str) -> String {
         format!("<h1>Test Filler List</h1><table class=EpisodeList><tr><td class=Number>{num}</td><td class=Title>Title</td><td class=Type>{kind}</td><td class=Date>2023-01-03</td></tr></table>")
+    }
+
+    #[test]
+    fn kai_repairs_only_the_verified_guide_rows() {
+        let parse = |body: &str| parse_guide("dragon-ball-z-kai", body);
+        let row = |n, title: &str, date: &str| {
+            fixture(n, "Mixed Canon/Filler")
+                .replace("Test Filler List", "Dragon Ball Z Kai Filler List")
+                .replace(">Title<", &format!(">{title}<"))
+                .replace("2023-01-03", date)
+        };
+        let first = row(
+            "128",
+            "A Nightmare Revisited: The Immortal Monster Majin Buu!",
+            "2014-09-14",
+        );
+        let second = row(
+            "128",
+            "Who Will Defeat Majin Buu? The Mightiest of Men Moves Out!",
+            "2014-11-30",
+        );
+        let base = row(
+            "119",
+            "Enter the Headliner! The Looming Demon King!",
+            "2014-06-06",
+        );
+        for html in [
+            base.clone() + &first + &second,
+            base.clone() + &second + &first,
+        ] {
+            let guide = parse(&html).unwrap();
+            assert_eq!(
+                guide.episodes[&119].date,
+                NaiveDate::from_ymd_opt(2014, 7, 6)
+            );
+            assert!(guide.episodes[&128].title.starts_with("A Nightmare"));
+            assert!(guide.episodes[&139].title.starts_with("Who Will"));
+            assert_eq!(guide.episodes[&139].kind, EpisodeType::Mixed);
+        }
+        let html = base + &first + &second;
+        assert_eq!(
+            parse_guide("other", &html).unwrap().episodes[&128].kind,
+            EpisodeType::Unknown
+        );
+        for other in [
+            html.replace("Dragon Ball Z Kai", "Other"),
+            html.replace("2014-11-30", "2014-11-29"),
+            html.clone() + &first,
+            html.clone() + &row("139", "Already here", "2014-11-30"),
+        ] {
+            assert_eq!(
+                parse(&other).unwrap().episodes[&128].kind,
+                EpisodeType::Unknown
+            );
+        }
     }
 
     #[test]
@@ -331,7 +457,7 @@ mod tests {
     #[tokio::test]
     async fn repeated_import_repairs_classification_and_preserves_metadata() {
         let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
-        db.get_schema_registry("entity::*").sync(&db).await.unwrap();
+        super::super::identity::initialize(&db).await.unwrap();
         let first = save(&db, "test", parse(&fixture("1", "Filler")).unwrap(), None)
             .await
             .unwrap();
@@ -349,6 +475,17 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(first.id, second.id);
+        use sea_orm::{ConnectionTrait, DbBackend, Statement};
+        let claims = db
+            .query_one_raw(Statement::from_string(
+                DbBackend::Sqlite,
+                "SELECT count(*),sum(raw_label='Mixed Canon/Filler') FROM classification_claim",
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claims.try_get_by_index::<i64>(0).unwrap(), 2);
+        assert_eq!(claims.try_get_by_index::<i64>(1).unwrap(), 1);
         assert_eq!(second.anidb_id, Some(7));
         let list = episode::Entity::find().all(&db).await.unwrap();
         assert_eq!(list.len(), 1);
@@ -356,5 +493,27 @@ mod tests {
         assert_eq!(list[0].length, Some(24));
         assert_eq!(list[0].episode_type, episode::EpisodeType::MixedCanon);
         assert_eq!(list[0].airdate.unwrap().to_string(), "2023-01-03");
+    }
+
+    #[tokio::test]
+    async fn guide_link_survives_an_ambiguous_or_conflicting_refresh() {
+        let db = sea_orm::Database::connect("sqlite::memory:").await.unwrap();
+        super::super::identity::initialize(&db).await.unwrap();
+        let guide = || parse(&fixture("1", "Filler")).unwrap();
+        save(&db, "test", guide(), Some(132)).await.unwrap();
+        assert_eq!(
+            save(&db, "test", guide(), None).await.unwrap().anidb_id,
+            Some(132)
+        );
+        assert!(save(&db, "test", guide(), Some(8550)).await.is_err());
+        assert_eq!(
+            series::Entity::find()
+                .one(&db)
+                .await
+                .unwrap()
+                .unwrap()
+                .anidb_id,
+            Some(132)
+        );
     }
 }

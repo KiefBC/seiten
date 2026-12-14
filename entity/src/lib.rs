@@ -7,4 +7,5 @@ pub mod prelude;
 pub mod series;
 
 pub use sea_orm;
+pub mod identity;
 pub mod plex_show;
