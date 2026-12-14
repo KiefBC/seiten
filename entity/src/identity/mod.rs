@@ -21,7 +21,8 @@ pub const UNLISTED: &str = include_str!("012_unlisted.sql");
 pub const LABELS: &str = include_str!("013_episode_labels.sql");
 pub const ARCHIVE: &str = include_str!("014_legacy_archive.sql");
 pub const CATALOG: &str = include_str!("015_provider_identity.sql");
-pub const LATEST: i64 = 15;
+pub const CLASSIFICATION: &str = include_str!("016_classification_evidence.sql");
+pub const LATEST: i64 = 16;
 
 fn sql(text: &str) -> Statement {
     Statement::from_string(DbBackend::Sqlite, text)
@@ -105,6 +106,11 @@ async fn verify(db: &DatabaseConnection, path: &Path) -> Result<(), DbErr> {
         "episode_label",
         "legacy_episode",
         "legacy_record",
+        "classification_head",
+        "classification_evidence",
+        "classification_scope",
+        "label_notice",
+        "label_action",
         "provider_candidate",
         "provider_reference",
         "provider_check",

@@ -295,7 +295,7 @@ async fn v14_upgrade_rolls_back_all_new_tables_and_is_retryable() {
         .await
         .unwrap();
     db.execute_unprepared(
-        "DELETE FROM identity_migration WHERE version=15; CREATE TABLE provider_cursor(bad TEXT)",
+        "DELETE FROM identity_migration WHERE version>=15; CREATE TABLE provider_cursor(bad TEXT)",
     )
     .await
     .unwrap();
@@ -313,7 +313,7 @@ async fn v14_upgrade_rolls_back_all_new_tables_and_is_retryable() {
         .await
         .unwrap();
     super::super::initialize(&db).await.unwrap();
-    assert_eq!(entity::identity::check_version(&db).await.unwrap(), 15);
+    assert_eq!(entity::identity::check_version(&db).await.unwrap(), 16);
 }
 
 #[tokio::test]

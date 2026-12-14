@@ -1820,7 +1820,7 @@ async fn scanner_upgrade_keeps_v6_bindings_in_place_and_rolls_back_conflicts() {
     );
     db.execute_unprepared("DROP TABLE media_job").await.unwrap();
     initialize(&db).await.unwrap();
-    assert_eq!(value(&db, "SELECT group_concat(version, ',') FROM (SELECT version FROM identity_migration ORDER BY version)").await, "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15");
+    assert_eq!(value(&db, "SELECT group_concat(version, ',') FROM (SELECT version FROM identity_migration ORDER BY version)").await, "1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16");
     assert_eq!(
         value(
             &db,
@@ -2226,6 +2226,12 @@ async fn label_review_rejects_stale_requests_and_fails_closed_when_evidence_chan
     );
     items[0].title = "Replaced".into();
     assert!(save(&items, &prev, "Canon").await.is_err());
+    // A valid v13 label now follows the confirmed UUID across title edits.
+    assert_eq!(classify(&items).await.kind, EpisodeType::Mixed);
+    // Model an installation whose saved decision had already gone stale before migration.
+    db.execute_unprepared("DELETE FROM label_action")
+        .await
+        .unwrap();
     let changed = classify(&items).await;
     assert_eq!(changed.kind, EpisodeType::Unknown);
     let review = changed.label_review.unwrap();
@@ -2388,7 +2394,7 @@ async fn reviewed_filename_binding_requires_corroboration_and_survives_only_unch
 async fn offline_archive_is_empty_on_fresh_install_and_versions_the_upgrade() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
     initialize(&db).await.unwrap();
-    assert_eq!(migration::check_version(&db).await.unwrap(), 15);
+    assert_eq!(migration::check_version(&db).await.unwrap(), 16);
     assert_eq!(
         value(&db, "SELECT CAST(count(*) AS TEXT) FROM legacy_episode").await,
         "0"

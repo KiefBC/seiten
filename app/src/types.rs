@@ -49,7 +49,30 @@ impl EpisodeType {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClassificationPreview {
+    pub slug: Option<String>,
+    pub checked: Option<String>,
+    pub number: Option<i32>,
+    pub last: Option<i32>,
+    pub maze: Option<String>,
+    pub raw: Option<String>,
+    pub proposed: Option<EpisodeType>,
+    pub strict: bool,
+    pub aired: bool,
+    pub addition: bool,
+    pub discrepancy: bool,
+    pub cached: bool,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LabelReview {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<ClassificationPreview>,
+    #[serde(default)]
+    pub dismissed: bool,
+    #[serde(default)]
+    pub undo: bool,
     #[serde(default)]
     pub file_title_identified: bool,
     pub token: Option<String>,
@@ -68,7 +91,7 @@ pub struct LabelConflict {
 
 impl LabelReview {
     pub fn pending(&self) -> bool {
-        self.stale || (self.manual.is_none() && self.conflict.is_some())
+        self.stale || (!self.dismissed && self.manual.is_none() && self.conflict.is_some())
     }
 }
 
@@ -131,6 +154,10 @@ pub struct EpisodeReview {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Summary {
+    #[serde(default)]
+    pub preview_additions: usize,
+    #[serde(default)]
+    pub preview_discrepancies: usize,
     #[serde(default)]
     pub pending_labels: usize,
     #[serde(default)]

@@ -149,3 +149,4 @@ use compare::{Report, Series};
 pub use preview::preview;
 use remote::{Changes, Failure, Provider, Transport};
 pub(in crate::api) use worker::schedule;
+pub(in crate::api) mod filler;

@@ -1,4 +1,4 @@
-//! User classifications are local to the reviewed source and story. A label
+//! An edit follows its confirmed story across Plex keys. A label
 //! cannot establish an identity or modify the guide that suggested a label.
 use super::{external::Snapshot, seasons::Links, store::sql, Item};
 use crate::api::{Error, Result};
@@ -25,6 +25,12 @@ struct Evidence {
     tvdb: Option<String>,
     tmdb: Option<String>,
     saved: Option<String>,
+    saved_story: Option<String>,
+    scoped: bool,
+    #[sea_orm(skip)]
+    proof: Option<super::catalog::filler::Proof>,
+    #[sea_orm(skip)]
+    notice: Option<(i64, String, bool)>,
     kind: Option<String>,
     generation: i64,
     dispute: Option<String>,
@@ -73,12 +79,28 @@ impl Evidence {
         ))
     }
 
+    fn issue(&self, review: &LabelReview) -> String {
+        digest((
+            &self.story,
+            &review.conflict,
+            review.automatic,
+            review.manual,
+            review
+                .preview
+                .as_ref()
+                .map(|p| (&p.slug, &p.raw, p.number, &p.maze, p.strict, p.aired)),
+        ))
+    }
+
     fn apply(&self, ep: &mut Episode, unique: bool) {
         let valid = unique
             && self.story.is_some()
             && ep.season == Some(self.season)
             && ep.number == Some(self.number);
         let mut review = LabelReview {
+            preview: None,
+            dismissed: false,
+            undo: self.scoped && self.saved_story == self.story,
             file_title_identified: valid && self.reason == "reviewed_file_title",
             automatic: ep.kind,
             manual: self.kind.as_deref().and_then(kind),
@@ -87,11 +109,10 @@ impl Evidence {
             token: None,
         };
         let fingerprint = self.fingerprint(ep, &review);
-        if valid {
-            review.token = Some(digest((&fingerprint, self.generation)));
-        }
         if let Some(label) = review.manual {
-            review.stale = !valid || self.saved.as_ref() != Some(&fingerprint);
+            review.stale = !valid
+                || self.saved_story != self.story
+                || (!self.scoped && self.saved.as_ref() != Some(&fingerprint));
             ep.kind = if review.stale {
                 EpisodeType::Unknown
             } else {
@@ -99,6 +120,19 @@ impl Evidence {
             };
         } else if review.conflict.is_some() {
             ep.kind = EpisodeType::Unknown;
+        }
+        if valid {
+            review.preview = self.proof.as_ref().map(|p| p.preview(ep, &review));
+            review.dismissed = self
+                .notice
+                .as_ref()
+                .is_some_and(|(_, issue, hidden)| *hidden && *issue == self.issue(&review));
+            review.token = Some(digest((
+                &fingerprint,
+                self.generation,
+                &self.proof,
+                &self.notice,
+            )));
         }
         if valid || review.pending() {
             ep.label_review = Some(review);
@@ -146,13 +180,32 @@ pub(super) async fn load(
 ) -> std::result::Result<(), DbErr> {
     if db
         .query_one_raw(sql(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_episode'",
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='label_action'",
             [],
         ))
         .await?
         .is_none()
     {
         return Ok(());
+    }
+    let mut proofs = super::catalog::filler::proofs(db, only).await?;
+    let mut notices = HashMap::new();
+    for row in db
+        .query_all_raw(sql(
+            "SELECT story_episode_id,id,issue,dismissed FROM label_notice
+          WHERE id IN (SELECT MAX(id) FROM label_notice GROUP BY story_episode_id)",
+            [],
+        ))
+        .await?
+    {
+        notices.insert(
+            row.try_get_by_index::<String>(0)?,
+            (
+                row.try_get_by_index(1)?,
+                row.try_get_by_index(2)?,
+                row.try_get_by_index(3)?,
+            ),
+        );
     }
     // Whole-library views need conflicts, filename reviews and saved decisions. Detail
     // loads also prepare one-use review tokens for other confirmed episodes.
@@ -161,7 +214,7 @@ pub(super) async fn load(
         CASE WHEN d.state='confirmed' AND (d.reason NOT IN ('plex_episode_guid','reviewed_file_title') OR b.active=1)
             AND NOT EXISTS(SELECT 1 FROM decision_part x WHERE x.decision_id=d.id AND x.sequence>1)
             THEN p.story_episode_id END story,
-        l.evidence saved,l.kind,coalesce(l.id,0) generation,r.conflict dispute
+        l.evidence saved,l.story_episode_id saved_story,la.label_id IS NOT NULL scoped,l.kind,coalesce(l.id,0) generation,r.conflict dispute
         FROM plex_shows h JOIN source_entry e ON e.provider='plex' AND e.instance=h.machine
             AND e.library=h.section AND e.external_key=h.rating_key AND h.title=e.title AND h.year IS e.edition_year
         JOIN source_episode s ON s.entry_id=e.id AND s.available=1 AND s.key_kind='rating_key'
@@ -172,17 +225,34 @@ pub(super) async fn load(
         LEFT JOIN decision_part p ON p.decision_id=d.id AND p.sequence=1
         LEFT JOIN episode_binding b ON b.source_episode_id=s.id AND b.active=1
             AND b.season=CAST(pos.season_key AS INTEGER) AND b.number=pos.number AND b.story_episode_id=p.story_episode_id
-        LEFT JOIN episode_label l ON l.id=(SELECT max(id) FROM episode_label WHERE source_episode_id=s.id)
+        LEFT JOIN episode_label l ON l.id=coalesce(
+            (SELECT max(el.id) FROM episode_label el JOIN label_action a ON a.label_id=el.id
+              WHERE el.story_episode_id=p.story_episode_id),
+            (SELECT max(id) FROM episode_label WHERE source_episode_id=s.id))
+        LEFT JOIN label_action la ON la.label_id=l.id
         LEFT JOIN legacy_episode a ON a.source_episode_id=s.id AND a.story_episode_id=b.story_episode_id
             AND a.title=h.title AND a.edition_year=h.year AND a.tvdb=b.tvdb
         LEFT JOIN legacy_record r ON r.tvdb=a.tvdb AND r.season=b.season AND r.number=b.number
             AND r.edition_year=h.year
-        WHERE h.rating_key=? OR (? IS NULL AND (l.kind IS NOT NULL OR r.conflict IS NOT NULL OR d.reason='reviewed_file_title'))";
+        WHERE h.rating_key=? OR (? IS NULL AND (l.kind IS NOT NULL OR r.conflict IS NOT NULL OR d.reason='reviewed_file_title' OR ?))";
     for row in db
-        .query_all_raw(sql(query, [only.into(), only.into()]))
+        .query_all_raw(sql(
+            query,
+            [only.into(), only.into(), (!proofs.is_empty()).into()],
+        ))
         .await?
     {
         let mut e = Evidence::from_query_result(&row, "")?;
+        e.proof = proofs.remove(&e.source);
+        e.notice = e.story.as_ref().and_then(|k| notices.get(k)).cloned();
+        if only.is_none()
+            && e.proof.is_none()
+            && e.kind.is_none()
+            && e.dispute.is_none()
+            && e.reason != "reviewed_file_title"
+        {
+            continue;
+        }
         e.conflict = e
             .dispute
             .as_deref()
@@ -218,18 +288,108 @@ pub(in crate::api) async fn save(
     if matching.next().is_some() {
         return Err(stale);
     }
-    let label = match choice {
-        "Reset" if review.manual.is_some() => None,
-        value if kind(value).is_some() => Some(value),
-        _ => return Err(Error("Select an episode classification.")),
-    };
     let e = routes
         .labels
         .0
         .get(&item.rating_key)
         .ok_or(Error("No current episode."))?;
-    let story = e.story.as_deref().ok_or(stale)?;
-    tx.execute_raw(sql("INSERT INTO episode_label(source_episode_id,story_episode_id,evidence,kind) VALUES(?,?,?,?)",
-        [e.source.as_str().into(),story.into(),e.fingerprint(ep,review).into(),label.into()])).await?;
+    let Some(story) = e.story.as_deref() else {
+        return Err(stale);
+    };
+    if matches!(choice, "Dismiss" | "Restore") {
+        if review.dismissed != (choice == "Restore")
+            || (review.conflict.is_none()
+                && review.preview.as_ref().is_none_or(|p| p.proposed.is_none()))
+        {
+            return Err(stale);
+        }
+        tx.execute_raw(sql(
+            "INSERT INTO label_notice(story_episode_id,issue,dismissed) VALUES(?,?,?)",
+            [
+                story.into(),
+                e.issue(review).into(),
+                (choice == "Dismiss").into(),
+            ],
+        ))
+        .await?;
+        return Ok(());
+    }
+    let label = match choice {
+        "Reset" if review.manual.is_some() => None,
+        "Undo" if review.undo => {
+            let prior=tx.query_one_raw(sql("SELECT kind FROM episode_label l JOIN label_action a ON a.label_id=l.id WHERE story_episode_id=? AND id<? ORDER BY id DESC LIMIT 1",
+                [story.into(),e.generation.into()])).await?;
+            prior
+                .map(|r| r.try_get_by_index::<Option<String>>(0))
+                .transpose()?
+                .flatten()
+        }
+        name if kind(name).is_some() => Some(name.to_owned()),
+        _ => return Err(Error("Select an episode classification.")),
+    };
+    let row=tx.query_one_raw(sql(
+        "INSERT INTO episode_label(source_episode_id,story_episode_id,evidence,kind) VALUES(?,?,?,?) RETURNING id",
+        [e.source.as_str().into(),story.into(),e.fingerprint(ep,review).into(),label.into()]
+    )).await?.ok_or(stale)?;
+    let action = match choice {
+        "Reset" => "reset",
+        "Undo" => "undo",
+        _ => "save",
+    };
+    tx.execute_raw(sql(
+        "INSERT INTO label_action(label_id,action) VALUES(?,?)",
+        [row.try_get_by_index::<i64>(0)?.into(), action.into()],
+    ))
+    .await?;
+    Ok(())
+}
+
+// Existing labels from older releases were keyed by source and a fingerprint.
+// Leave stale, unavailable or multiply bound stories in their original scope.
+pub(super) async fn bind_verified(tx: &DatabaseTransaction) -> std::result::Result<(), DbErr> {
+    use sea_orm::EntityTrait;
+    if tx
+        .query_one_raw(sql(
+            "SELECT 1 FROM episode_label WHERE kind IS NOT NULL LIMIT 1",
+            [],
+        ))
+        .await?
+        .is_none()
+    {
+        return Ok(());
+    }
+    let invalid = || DbErr::Custom("Could not verify saved labels".into());
+    let mut shows = super::seasons::load_with(tx, None).await?;
+    for show in entity::plex_show::Entity::find().all(tx).await? {
+        let Some(routes) = shows.remove(&show.rating_key) else {
+            continue;
+        };
+        if !routes.labels.0.values().any(|e| e.kind.is_some()) {
+            continue;
+        }
+        let items: Vec<Item> = serde_json::from_str(&show.episodes).map_err(|_| invalid())?;
+        let guide = crate::api::library::episodes(tx, show.slug.as_deref())
+            .await
+            .map_err(|_| invalid())?;
+        for (item, ep) in items.iter().zip(routes.classify(&items, &guide)) {
+            let Some(review) = ep.label_review else {
+                continue;
+            };
+            if review.manual.is_none() || review.stale || review.token.is_none() {
+                continue;
+            }
+            let e = &routes.labels.0[&item.rating_key];
+            tx.execute_raw(sql(
+                "INSERT INTO label_action(label_id,action)
+                 SELECT ?,'verified' WHERE 1=(SELECT count(*) FROM current_identity i
+                    JOIN decision_part p ON p.decision_id=i.decision_id
+                    JOIN source_episode s ON s.id=i.source_episode_id AND s.available=1
+                    JOIN source_entry se ON se.id=s.entry_id AND se.provider='plex'
+                    WHERE p.story_episode_id=?)",
+                [e.generation.into(), e.story.as_deref().into()],
+            ))
+            .await?;
+        }
+    }
     Ok(())
 }

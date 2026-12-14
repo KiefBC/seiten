@@ -108,11 +108,21 @@ pub async fn initialize(db: &DatabaseConnection) -> Result<Option<PathBuf>, DbEr
     }
     if version < 14 {
         tx.execute_unprepared(migration::ARCHIVE).await?;
-        archive::freeze(&tx, version).await?;
         tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(14)")
             .await?;
     }
-    tx.execute_unprepared(migration::CATALOG).await?;
+    if version < 15 {
+        tx.execute_unprepared(migration::CATALOG).await?;
+        tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(15)")
+            .await?;
+    }
+    tx.execute_unprepared(migration::CLASSIFICATION).await?;
+    // Project the v13 archive using the original label fingerprints, then
+    // authorize only verified active corrections to follow their story.
+    if version == 13 {
+        archive::freeze(&tx, version).await?;
+    }
+    labels::bind_verified(&tx).await?;
     migration::finish(&tx).await?;
     tx.commit().await?;
     Ok(backup)

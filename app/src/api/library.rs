@@ -75,6 +75,8 @@ pub async fn library(state: &AppState) -> Result<Library> {
             slug: Some(guide.slug.clone()),
             total: list.len(),
             eligible: eligible_count(&list),
+            preview_additions: 0,
+            preview_discrepancies: 0,
             pending_labels: 0,
             manual_labels: 0,
             unknown_labels: 0,
@@ -118,6 +120,16 @@ pub async fn library(state: &AppState) -> Result<Library> {
             slug: row.slug,
             total: items.len(),
             eligible: count,
+            preview_discrepancies: classified
+                .iter()
+                .filter_map(|ep| ep.label_review.as_ref())
+                .filter(|r| !r.dismissed && r.preview.as_ref().is_some_and(|p| p.discrepancy))
+                .count(),
+            preview_additions: classified
+                .iter()
+                .filter_map(|ep| ep.label_review.as_ref())
+                .filter(|r| !r.dismissed && r.preview.as_ref().is_some_and(|p| p.addition))
+                .count(),
             pending_labels: classified
                 .iter()
                 .filter_map(|e| e.label_review.as_ref())
@@ -147,7 +159,10 @@ pub async fn library(state: &AppState) -> Result<Library> {
     })
 }
 
-async fn episodes(db: &impl sea_orm::ConnectionTrait, slug: Option<&str>) -> Result<Vec<Episode>> {
+pub(super) async fn episodes(
+    db: &impl sea_orm::ConnectionTrait,
+    slug: Option<&str>,
+) -> Result<Vec<Episode>> {
     let Some(slug) = slug else { return Ok(vec![]) };
     let guide = series::Entity::find()
         .filter(series::Column::Slug.eq(slug))
@@ -614,10 +629,12 @@ pub async fn set_label(state: &AppState, id: &str, token: &str, choice: &str) ->
     let classified = routes.classify(&items, &guide);
     super::identity::labels::save(&tx, &routes, &items, &classified, token, choice).await?;
     tx.commit().await?;
-    Ok(if choice == "Reset" {
-        "Label reset. Automatic classification restored."
-    } else {
-        "Label saved. Existing Plex collections are unchanged."
+    Ok(match choice {
+        "Reset" => "Label reset. Automatic classification restored.",
+        "Undo" => "Previous label restored.",
+        "Dismiss" => "Review dismissed. Your classification is unchanged.",
+        "Restore" => "Review restored.",
+        _ => "Label saved. Existing Plex collections are unchanged.",
     }
     .into())
 }

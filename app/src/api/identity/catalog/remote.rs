@@ -10,6 +10,7 @@ pub(super) enum Provider {
     Maze,
     Tvdb,
     Tmdb,
+    FillerLists,
 }
 impl Provider {
     pub(super) fn name(self) -> &'static str {
@@ -17,6 +18,7 @@ impl Provider {
             Self::Maze => "tvmaze",
             Self::Tvdb => "tvdb",
             Self::Tmdb => "tmdb",
+            Self::FillerLists => "fillerlists",
         }
     }
     pub(super) fn order(self) -> &'static str {
@@ -24,6 +26,7 @@ impl Provider {
             Self::Maze => "aired",
             Self::Tvdb => "official",
             Self::Tmdb => "season",
+            Self::FillerLists => "Japanese broadcast",
         }
     }
     pub(super) fn enabled(self) -> bool {
@@ -31,6 +34,7 @@ impl Provider {
             Self::Maze => "SEITEN_TVMAZE",
             Self::Tvdb => "SEITEN_TVDB",
             Self::Tmdb => "SEITEN_TMDB",
+            Self::FillerLists => "SEITEN_FILLERLISTS",
         };
         std::env::var(key).as_deref() == Ok("1")
     }
@@ -90,6 +94,7 @@ impl Transport for Http<'_> {
         }
         let (base, credential) = match provider {
             Provider::Maze => ("https://api.tvmaze.com", None),
+            Provider::FillerLists => ("https://fillerlists.com/api/v1", None),
             Provider::Tvdb => ("https://api4.thetvdb.com/v4", Some("SEITEN_TVDB_TOKEN")),
             Provider::Tmdb => ("https://api.themoviedb.org/3", Some("SEITEN_TMDB_TOKEN")),
         };
@@ -209,6 +214,7 @@ fn episode(row: &Value, provider: Provider) -> Result<Option<RemoteEpisode>> {
             ("seasonNumber", "number", "aired")
         }
         Provider::Tmdb => ("season_number", "episode_number", "air_date"),
+        Provider::FillerLists => return Err(Failure::Unsupported),
     };
     let number = number(&row[num])?;
     if number == 0 {
@@ -267,6 +273,7 @@ pub(super) async fn lookup(
         episodes: vec![],
     };
     match provider {
+        Provider::FillerLists => return Err(Failure::Unsupported),
         Provider::Maze => {
             let mut chosen = series.unique("tvmaze")?.map(str::to_owned);
             if chosen.is_none() {

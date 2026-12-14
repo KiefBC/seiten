@@ -5,9 +5,14 @@ use sea_orm::TransactionTrait;
 use std::time::Duration;
 
 pub(in crate::api) fn schedule(state: AppState) {
-    if ![Provider::Maze, Provider::Tvdb, Provider::Tmdb]
-        .into_iter()
-        .any(Provider::enabled)
+    if ![
+        Provider::Maze,
+        Provider::Tvdb,
+        Provider::Tmdb,
+        Provider::FillerLists,
+    ]
+    .into_iter()
+    .any(Provider::enabled)
     {
         return;
     }
@@ -18,7 +23,18 @@ pub(in crate::api) fn schedule(state: AppState) {
             next: std::mem::take(&mut *guard),
             paused: Default::default(),
         };
-        if run(&state, &mut api, Provider::enabled).await.is_err() {
+        if Provider::FillerLists.enabled()
+            && filler::run(&state, &mut api, Provider::Maze.enabled())
+                .await
+                .is_err()
+        {
+            eprintln!("Classification preview incomplete. Saved labels unchanged.")
+        }
+        if [Provider::Maze, Provider::Tvdb, Provider::Tmdb]
+            .into_iter()
+            .any(Provider::enabled)
+            && run(&state, &mut api, Provider::enabled).await.is_err()
+        {
             eprintln!("Identity preview incomplete. Saved decisions unchanged.")
         }
         *guard = api.next;
