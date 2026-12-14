@@ -1,4 +1,6 @@
 //! Offline benchmark. Only the scorer sees the reference decisions.
+mod frozen_upgrade;
+mod order_tests;
 use super::*;
 
 #[test]
@@ -207,6 +209,15 @@ struct Report {
     fresh: Score,
     // Diagnostics only. Neither experiment changes the episode decisions.
     all_explicit_candidates: Score,
+    experiment: Score,
+    alternate: Score,
+    simulated: Score,
+    alternate_digest: String,
+    alternate_by_series: BTreeMap<String, usize>,
+    experiment_differences: Option<usize>,
+    preview_differences: Option<usize>,
+    #[serde(skip)]
+    selected: BTreeMap<String, EpisodeType>,
     applied_numbers: NumberComparison,
     withheld_numbers: NumberComparison,
     labels: BTreeMap<String, usize>,
@@ -214,9 +225,68 @@ struct Report {
     result_digest: String,
 }
 
+// Rebuild the original numerical-placeholder experiment independently of
+// the stricter review queue. This test-only run never publishes its results.
+async fn experiment(state: &AppState, input: &Fixture) -> BTreeMap<String, EpisodeType> {
+    let catalog = index(&input.responses["/shows"]).unwrap();
+    let mut selected = BTreeMap::new();
+    let snapshots = state
+        .db
+        .query_all_raw(sql(
+            "SELECT snapshot_id FROM classification_head WHERE status='complete'",
+            [],
+        ))
+        .await
+        .unwrap();
+    for row in snapshots {
+        let id: String = row.try_get_by_index(0).unwrap();
+        let series = Series::read(&state.db, &id).await.unwrap().unwrap();
+        let [tv, tm] = ["tvdb", "tmdb"].map(|ns| series.unique(ns).unwrap().unwrap().to_owned());
+        let show = &catalog[&(tv, tm)];
+        let data = fetch(&mut Replay(&input.responses), &series, show, true)
+            .await
+            .unwrap();
+        let links = order::with_titles(&series, &data.evidence, |title| {
+            !title
+                .strip_prefix("episode")
+                .is_some_and(|n| n.chars().all(char::is_numeric))
+        });
+        let keys=state.db.query_all_raw(sql(
+            "SELECT s.id,s.source_key FROM provider_head h JOIN source_episode s ON s.entry_id=h.entry_id WHERE h.snapshot_id=?",
+            [id.into()])).await.unwrap().into_iter().map(|r|
+            (r.try_get_by_index::<String>(0).unwrap(),r.try_get_by_index::<String>(1).unwrap())
+        ).collect::<BTreeMap<_,_>>();
+        let labels = data
+            .evidence
+            .iter()
+            .map(|x| (&x.source, Claim::read(x.raw.as_deref()).proposal()))
+            .collect::<BTreeMap<_, _>>();
+        for link in links {
+            assert!(selected
+                .insert(keys[&link.source].clone(), labels[&link.source].unwrap())
+                .is_none());
+        }
+    }
+    selected
+}
+
+fn differences(
+    saved: &BTreeMap<String, EpisodeType>,
+    selected: &BTreeMap<String, EpisodeType>,
+) -> usize {
+    saved
+        .keys()
+        .chain(selected.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|k| saved.get(*k) != selected.get(*k))
+        .count()
+}
+
 async fn evaluate(
     state: &AppState,
     shows: &[Sample],
+    experiment: &BTreeMap<String, EpisodeType>,
     mut reference: BTreeMap<String, Reference>,
 ) -> Report {
     let ids = identities(state).await;
@@ -233,6 +303,7 @@ async fn evaluate(
         ..Default::default()
     };
     let mut results = BTreeMap::new();
+    let mut alternate_positions = BTreeMap::new();
     for sample in shows {
         let show = &sample.show.rating_key;
         let episodes = library::detail(state, show).await.unwrap();
@@ -262,6 +333,35 @@ async fn evaluate(
             report
                 .all_explicit_candidates
                 .add(old.season, old.kind, candidate);
+            if let Some(k) = experiment.get(key) {
+                assert!(label == EpisodeType::Unknown && known && *k == candidate);
+                report.experiment.add(old.season, old.kind, candidate);
+            }
+            let alternate = episode
+                .label_review
+                .as_ref()
+                .is_some_and(LabelReview::alternate_pending);
+            if alternate {
+                let p = proposed.unwrap();
+                assert!(
+                    known && label == EpisodeType::Unknown && !p.aired && !p.addition && !p.strict
+                );
+                report.alternate.add(old.season, old.kind, candidate);
+                *report
+                    .alternate_by_series
+                    .entry(p.slug.clone().unwrap())
+                    .or_default() += 1;
+                report.selected.insert(key.clone(), candidate);
+                alternate_positions.insert(
+                    key.clone(),
+                    (candidate, p.number, p.maze.clone(), p.alternate.clone()),
+                );
+            }
+            report.simulated.add(
+                old.season,
+                old.kind,
+                if alternate { candidate } else { label },
+            );
             if let Some(p) = proposed {
                 let counts = if label == EpisodeType::Unknown {
                     &mut report.withheld_numbers
@@ -290,6 +390,7 @@ async fn evaluate(
     assert!(reference.is_empty(), "some reference episodes disappeared");
     assert_eq!(results.len(), ids.len());
     report.result_digest = fingerprint(&results);
+    report.alternate_digest = fingerprint(&alternate_positions);
     report
 }
 
@@ -300,6 +401,17 @@ async fn classification_benchmark() {
         with_auto_policy("complete"),
         "use just benchmark-classification"
     );
+    replay().await;
+}
+
+#[tokio::test]
+#[ignore = "requires a private frozen classification fixture"]
+async fn frozen_preview_without_automatic_labels() {
+    assert!(!with_auto_policy("complete"));
+    replay().await;
+}
+
+async fn replay() {
     let root = std::path::PathBuf::from(
         std::env::var_os("SEITEN_BENCHMARK_DIR").expect("set SEITEN_BENCHMARK_DIR"),
     );
@@ -324,7 +436,38 @@ async fn classification_benchmark() {
             identities(&state).await == ids,
             "classification changed identity"
         );
-        let result = evaluate(&state, &input.shows, read(&root, "reference.json")).await;
+        let experiment = experiment(&state, &input).await;
+        let mut result = evaluate(
+            &state,
+            &input.shows,
+            &experiment,
+            read(&root, "reference.json"),
+        )
+        .await;
+        if !with_auto_policy("complete") {
+            assert_eq!((result.fresh.covered, result.fresh.eligible), (0, 0));
+            assert!(state
+                .db
+                .query_one_raw(sql("SELECT 1 FROM classification_decision LIMIT 1", []))
+                .await
+                .unwrap()
+                .is_none());
+        }
+        // Optional research sets never enter the matcher or the state database.
+        if root.join("experiments.json").exists() {
+            let manifest: Value =
+                serde_json::from_slice(&std::fs::read(root.join("run.json")).unwrap()).unwrap();
+            let bytes = std::fs::read(root.join("experiments.json")).unwrap();
+            assert_eq!(
+                manifest["files"]["experiments.json"],
+                format!("{:x}", Sha256::digest(&bytes))
+            );
+            let mut experiments: Value = serde_json::from_slice(&bytes).unwrap();
+            let saved: BTreeMap<String, EpisodeType> =
+                serde_json::from_value(experiments["sets"]["fl_two_neighbours"].take()).unwrap();
+            result.experiment_differences = Some(differences(&saved, &experiment));
+            result.preview_differences = Some(differences(&saved, &result.selected));
+        }
         let json = serde_json::to_string(&result).unwrap();
         if let Some(first) = previous {
             assert_eq!(first, json, "same evidence produced a different result");

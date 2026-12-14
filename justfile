@@ -50,3 +50,7 @@ ci: setup check e2e
 # Replay private benchmark inputs twice in an empty, in-memory database
 benchmark-classification:
     LEPTOS_OUTPUT_NAME=seiten SEITEN_AUTO_CLASSIFY=1 cargo test --workspace --locked classification_benchmark -- --ignored --nocapture
+
+# Compare fresh preview and an isolated v13 upgrade with promotion disabled
+benchmark-preview:
+    LEPTOS_OUTPUT_NAME=seiten SEITEN_AUTO_CLASSIFY=0 cargo test --workspace --locked filler::benchmark::frozen_ -- --ignored --nocapture
