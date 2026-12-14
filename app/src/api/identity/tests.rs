@@ -868,6 +868,7 @@ async fn upgrade_from_v2_keeps_provider_decisions_and_adds_season_scope() {
     let db = migrated().await;
     providers::replace(&db, MAPPINGS).await.unwrap();
     let links = value(&db, LINKS).await;
+    remove_scanner_tables(&db).await;
     db.execute_unprepared(
         "DROP TABLE episode_binding; DROP TABLE IF EXISTS episode_review; DROP TABLE IF EXISTS season_guide; DELETE FROM identity_migration WHERE version>2",
     )
@@ -1376,6 +1377,7 @@ async fn hunter_v3_upgrade_keeps_saved_seasons() {
     seasons::set(&tx, &show, 17, Some((TYBW, 1))).await.unwrap();
     tx.commit().await.unwrap();
     let rule = value(&db, "SELECT rule_id FROM season_guide").await;
+    remove_scanner_tables(&db).await;
     db.execute_unprepared(
         "DROP TABLE episode_binding; DROP TABLE episode_review; DELETE FROM identity_migration WHERE version>=4",
     )
@@ -1621,6 +1623,7 @@ mod one_piece;
 async fn episode_guid_upgrade_keeps_existing_links() {
     let db = migrated().await;
     let before = value(&db, LINKS).await;
+    remove_scanner_tables(&db).await;
     db.execute_unprepared(
         "DROP TABLE IF EXISTS episode_binding; DELETE FROM identity_migration WHERE version>4",
     )
@@ -1715,6 +1718,7 @@ async fn special_guid_preserves_regular_v5_bindings_and_does_not_create_guide_po
         {"ratingKey":"extra","parentIndex":0,"index":1,"title":"Extra","originallyAvailableAt":"2024-01-02"}
     ]'"#).await.unwrap();
     initialize(&db).await.unwrap();
+    remove_scanner_tables(&db).await;
     db.execute_unprepared(
         "DROP TABLE episode_binding; DELETE FROM identity_migration WHERE version>5",
     )
@@ -1746,7 +1750,10 @@ async fn special_guid_preserves_regular_v5_bindings_and_does_not_create_guide_po
     let regular = confirmed(&db, reference("regular")).await.unwrap();
     assert_eq!(regular.len(), 1);
     initialize(&db).await.unwrap();
-    assert_eq!(migration::check_version(&db).await.unwrap(), 6);
+    assert_eq!(
+        migration::check_version(&db).await.unwrap(),
+        migration::LATEST
+    );
     assert_eq!(
         value(
             &db,
@@ -1781,4 +1788,476 @@ async fn special_guid_preserves_regular_v5_bindings_and_does_not_create_guide_po
     );
     assert!(!special.kind.collection_eligible(special.season));
     assert!(initialize(&db).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn scanner_upgrade_keeps_v6_bindings_in_place_and_rolls_back_conflicts() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    legacy(&db).await;
+    initialize(&db).await.unwrap();
+    let links = value(&db, LINKS).await;
+    remove_scanner_tables(&db).await;
+    db.execute_unprepared(
+        "
+        DELETE FROM identity_migration WHERE version>6;
+        CREATE INDEX preserve_v6 ON episode_binding(season);
+        CREATE TABLE media_job (unexpected TEXT);
+    ",
+    )
+    .await
+    .unwrap();
+    assert!(
+        initialize(&db).await.is_err(),
+        "an incompatible queue must abort the migration"
+    );
+    assert_eq!(migration::check_version(&db).await.unwrap(), 6);
+    assert_eq!(
+        value(
+            &db,
+            "SELECT CAST(count(*) AS TEXT) FROM sqlite_master WHERE name='media_root'"
+        )
+        .await,
+        "0"
+    );
+    db.execute_unprepared("DROP TABLE media_job").await.unwrap();
+    initialize(&db).await.unwrap();
+    assert_eq!(value(&db, "SELECT group_concat(version, ',') FROM (SELECT version FROM identity_migration ORDER BY version)").await, "1,2,3,4,5,6,7,8,9,10,11,12,13");
+    assert_eq!(
+        value(
+            &db,
+            "SELECT name FROM sqlite_master WHERE name='preserve_v6'"
+        )
+        .await,
+        "preserve_v6"
+    );
+    assert_eq!(value(&db, LINKS).await, links);
+    assert!(initialize(&db).await.unwrap().is_none());
+    migration::check_integrity(&db).await.unwrap();
+}
+
+async fn remove_scanner_tables(db: &DatabaseConnection) {
+    super::drop_evidence(db).await;
+    db.execute_unprepared(
+        "
+        DROP TABLE hash_job; DROP TABLE observation_content; DROP TABLE media_digest; DROP TABLE media_content;
+        DROP TABLE media_stream;
+        DROP TABLE media_probe;
+        DROP TABLE sidecar_link;
+        DROP TABLE scan_stage;
+        DROP TABLE media_job;
+        DROP TABLE file_observation;
+        DROP TABLE media_location;
+        DROP TABLE scan_run;
+        DROP TABLE media_root;
+    ",
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn probe_upgrade_preserves_v7_and_rolls_back_partial_schema() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    legacy(&db).await;
+    initialize(&db).await.unwrap();
+    let links = value(&db, LINKS).await;
+    super::drop_evidence(&db).await;
+    db.execute_unprepared(
+        "DROP TABLE hash_job; DROP TABLE observation_content; DROP TABLE media_digest; DROP TABLE media_content;
+        DROP TABLE IF EXISTS media_stream;
+        DROP TABLE IF EXISTS media_probe; DROP TABLE IF EXISTS sidecar_link;
+        DELETE FROM identity_migration WHERE version>7;
+        INSERT INTO media_root(id,config_digest) VALUES('local','original');
+        CREATE TABLE media_stream (unexpected TEXT);",
+    )
+    .await
+    .unwrap();
+    assert!(initialize(&db).await.is_err());
+    assert_eq!(migration::check_version(&db).await.unwrap(), 7);
+    assert_eq!(
+        value(
+            &db,
+            "SELECT CAST(count(*) AS TEXT) FROM sqlite_master WHERE name='media_probe'"
+        )
+        .await,
+        "0"
+    );
+    db.execute_unprepared("DROP TABLE media_stream")
+        .await
+        .unwrap();
+    initialize(&db).await.unwrap();
+    assert_eq!(
+        migration::check_version(&db).await.unwrap(),
+        migration::LATEST
+    );
+    assert_eq!(
+        value(&db, "SELECT config_digest FROM media_root").await,
+        "original"
+    );
+    assert_eq!(value(&db, LINKS).await, links);
+    migration::check_integrity(&db).await.unwrap();
+}
+
+#[tokio::test]
+async fn content_upgrade_is_atomic_and_preserves_v8() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    legacy(&db).await;
+    initialize(&db).await.unwrap();
+    let links = value(&db, LINKS).await;
+    super::drop_evidence(&db).await;
+    db.execute_unprepared(
+        "DROP TABLE IF EXISTS hash_job; DROP TABLE IF EXISTS observation_content;
+        DROP TABLE IF EXISTS media_digest; DROP TABLE IF EXISTS media_content;
+        DELETE FROM identity_migration WHERE version>8;
+        INSERT INTO media_root(id,config_digest) VALUES('keep','original');
+        CREATE TABLE hash_job(unexpected TEXT);",
+    )
+    .await
+    .unwrap();
+    assert!(initialize(&db).await.is_err());
+    assert_eq!(migration::check_version(&db).await.unwrap(), 8);
+    assert_eq!(
+        value(
+            &db,
+            "SELECT CAST(count(*) AS TEXT) FROM sqlite_master WHERE name='media_content'"
+        )
+        .await,
+        "0"
+    );
+    db.execute_unprepared("DROP TABLE hash_job").await.unwrap();
+    initialize(&db).await.unwrap();
+    assert_eq!(
+        migration::check_version(&db).await.unwrap(),
+        migration::LATEST
+    );
+    assert_eq!(
+        value(&db, "SELECT config_digest FROM media_root").await,
+        "original"
+    );
+    assert_eq!(value(&db, LINKS).await, links);
+    assert!(initialize(&db).await.unwrap().is_none());
+    migration::check_integrity(&db).await.unwrap();
+}
+
+#[tokio::test]
+async fn evidence_upgrade_rolls_back_and_preserves_v9() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    legacy(&db).await;
+    initialize(&db).await.unwrap();
+    let links = value(&db, LINKS).await;
+    super::drop_evidence(&db).await;
+    db.execute_unprepared(
+        "DELETE FROM identity_migration WHERE version>9;
+        INSERT INTO media_content VALUES('keep',42,'blake3','example');
+        CREATE TABLE media_claim(unexpected TEXT);",
+    )
+    .await
+    .unwrap();
+    assert!(initialize(&db).await.is_err());
+    assert_eq!(migration::check_version(&db).await.unwrap(), 9);
+    assert_eq!(
+        value(
+            &db,
+            "SELECT CAST(count(*) AS TEXT) FROM sqlite_master WHERE name='media_source_ref'"
+        )
+        .await,
+        "0"
+    );
+    db.execute_unprepared("DROP TABLE media_claim")
+        .await
+        .unwrap();
+    initialize(&db).await.unwrap();
+    assert_eq!(
+        migration::check_version(&db).await.unwrap(),
+        migration::LATEST
+    );
+    assert_eq!(value(&db, "SELECT id FROM media_content").await, "keep");
+    assert_eq!(value(&db, LINKS).await, links);
+    assert!(initialize(&db).await.unwrap().is_none());
+    migration::check_integrity(&db).await.unwrap();
+}
+
+#[tokio::test]
+async fn notification_upgrade_rolls_back_and_preserves_v10() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    legacy(&db).await;
+    initialize(&db).await.unwrap();
+    let links = value(&db, LINKS).await;
+    db.execute_unprepared(
+        "DROP TABLE episode_label; DROP TABLE unlisted_review; DROP TABLE unlisted_candidate; DROP TABLE unlisted_comparison;
+        DROP TABLE media_change; DROP TABLE media_target_run; DROP TABLE media_delivery;
+      DROP TABLE IF EXISTS media_signal; DELETE FROM identity_migration WHERE version>10;
+      INSERT INTO media_audit VALUES('snapshot','config',12,0,1);
+      CREATE TABLE media_signal(unexpected TEXT);",
+    )
+    .await
+    .unwrap();
+    assert!(initialize(&db).await.is_err());
+    assert_eq!(migration::check_version(&db).await.unwrap(), 10);
+    assert_eq!(
+        value(
+            &db,
+            "SELECT CAST(count(*) AS TEXT) FROM sqlite_master WHERE name='media_change'"
+        )
+        .await,
+        "0"
+    );
+    db.execute_unprepared("DROP TABLE media_signal")
+        .await
+        .unwrap();
+    initialize(&db).await.unwrap();
+    assert_eq!(
+        migration::check_version(&db).await.unwrap(),
+        migration::LATEST
+    );
+    assert_eq!(
+        value(&db, "SELECT revision FROM media_audit").await,
+        "snapshot"
+    );
+    assert_eq!(value(&db, LINKS).await, links);
+    assert!(initialize(&db).await.unwrap().is_none());
+    migration::check_integrity(&db).await.unwrap();
+}
+
+#[tokio::test]
+async fn unlisted_upgrade_rolls_back_and_preserves_v11() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    legacy(&db).await;
+    initialize(&db).await.unwrap();
+    let links = value(&db, LINKS).await;
+    db.execute_unprepared(
+        "DROP TABLE episode_label; DROP TABLE IF EXISTS unlisted_review;
+        DROP TABLE IF EXISTS unlisted_candidate; DROP TABLE IF EXISTS unlisted_comparison;
+        DELETE FROM identity_migration WHERE version>11;
+        INSERT INTO media_audit VALUES('snapshot','config',12,0,1);
+        CREATE TABLE unlisted_review(unexpected TEXT);",
+    )
+    .await
+    .unwrap();
+    assert!(initialize(&db).await.is_err());
+    assert_eq!(migration::check_version(&db).await.unwrap(), 11);
+    assert_eq!(
+        value(
+            &db,
+            "SELECT CAST(count(*) AS TEXT) FROM sqlite_master WHERE name LIKE 'unlisted_%'"
+        )
+        .await,
+        "1"
+    );
+    db.execute_unprepared("DROP TABLE unlisted_review")
+        .await
+        .unwrap();
+    initialize(&db).await.unwrap();
+    assert_eq!(
+        migration::check_version(&db).await.unwrap(),
+        migration::LATEST
+    );
+    assert_eq!(
+        value(&db, "SELECT revision FROM media_audit").await,
+        "snapshot"
+    );
+    assert_eq!(value(&db, LINKS).await, links);
+    assert!(initialize(&db).await.unwrap().is_none());
+    migration::check_integrity(&db).await.unwrap();
+}
+
+#[tokio::test]
+async fn supplemental_classification_requires_current_exact_evidence_and_never_infers_order() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    legacy(&db).await;
+    db.execute_unprepared("UPDATE plex_shows SET slug=NULL,pinned=0,title='Chained Soldier',year=2024,episodes=replace(episodes,'2024-01-02','2026-01-08')").await.unwrap();
+    initialize(&db).await.unwrap();
+    let show = plex_show::Entity::find().one(&db).await.unwrap().unwrap();
+    let mut items: Vec<Item> = serde_json::from_str(&show.episodes).unwrap();
+    let classify = async |page: &[Item]| {
+        seasons::for_show(&db, "show")
+            .await
+            .unwrap()
+            .classify(page, &[])[0]
+            .clone()
+    };
+    assert_eq!(classify(&items).await.kind, EpisodeType::Unknown);
+    items[0].guids = serde_json::from_str(r#"[{"id":"tvdb://10398389"}]"#).unwrap();
+    let mut evidence = external::Snapshot::default();
+    evidence.observe("show", &items);
+    let tx = db.begin().await.unwrap();
+    evidence.apply(&tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let routes = seasons::for_show(&db, "show").await.unwrap();
+    assert!(routes.evidence_current(&items));
+    let mut extra: Vec<Item> = serde_json::from_str(&show.episodes).unwrap();
+    extra[0].rating_key = "other".into();
+    extra[0].guids = serde_json::from_str(r#"[{"id":"tvdb://10398389"}]"#).unwrap();
+    items.extend(extra);
+    assert!(!routes.evidence_current(&items));
+    assert!(routes
+        .classify(&items, &[])
+        .iter()
+        .all(|e| e.kind == EpisodeType::Unknown));
+    items.pop();
+    let ep = classify(&items).await;
+    assert_eq!(ep.kind, EpisodeType::Canon);
+    assert_eq!(ep.absolute, None);
+    assert_eq!(
+        seasons::load(&db).await.unwrap()["show"].classify(&items, &[])[0].kind,
+        ep.kind
+    );
+    for (s, n) in [(0, 1), (1, 1), (2, 2)] {
+        items[0].parent_index = Some(s);
+        items[0].index = Some(n);
+        assert_eq!(classify(&items).await.kind, EpisodeType::Unknown);
+    }
+    items[0].index = Some(1);
+    for sql in [
+        "UPDATE plex_shows SET pinned=1",
+        "UPDATE plex_shows SET pinned=0,slug='example'",
+        "UPDATE plex_shows SET slug=NULL,year=2025",
+        "UPDATE plex_shows SET year=2024; UPDATE episode_binding SET active=0",
+    ] {
+        db.execute_unprepared(sql).await.unwrap();
+        assert_eq!(classify(&items).await.kind, EpisodeType::Unknown);
+    }
+}
+
+#[tokio::test]
+async fn classification_upgrade_rolls_back_and_preserves_v12() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    legacy(&db).await;
+    initialize(&db).await.unwrap();
+    let links = value(&db, LINKS).await;
+    db.execute_unprepared("DROP TABLE IF EXISTS episode_label; DELETE FROM identity_migration WHERE version>12; CREATE TABLE episode_label (bad TEXT)").await.unwrap();
+    assert!(initialize(&db).await.is_err());
+    assert_eq!(migration::check_version(&db).await.unwrap(), 12);
+    db.execute_unprepared("DROP TABLE episode_label")
+        .await
+        .unwrap();
+    initialize(&db).await.unwrap();
+    assert_eq!(migration::check_version(&db).await.unwrap(), 13);
+    assert_eq!(value(&db, LINKS).await, links);
+    assert!(initialize(&db).await.unwrap().is_none());
+    migration::check_integrity(&db).await.unwrap();
+}
+
+#[tokio::test]
+async fn label_review_rejects_stale_requests_and_fails_closed_when_evidence_changes() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    legacy(&db).await;
+    db.execute_unprepared("UPDATE plex_shows SET slug=NULL,pinned=0")
+        .await
+        .unwrap();
+    initialize(&db).await.unwrap();
+    let show = plex_show::Entity::find().one(&db).await.unwrap().unwrap();
+    let mut items: Vec<Item> = serde_json::from_str(&show.episodes).unwrap();
+    let classify = async |items: &[Item]| {
+        seasons::for_show(&db, "show")
+            .await
+            .unwrap()
+            .classify(items, &[])
+            .remove(0)
+    };
+    assert!(classify(&items).await.label_review.is_none());
+    items[0].guids = serde_json::from_str(r#"[{"id":"tvdb://321"}]"#).unwrap();
+    let mut evidence = external::Snapshot::default();
+    evidence.observe("show", &items);
+    let tx = db.begin().await.unwrap();
+    evidence.apply(&tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let before = value(&db, LINKS).await;
+    let save = async |items: &[Item], token: &str, label: &str| {
+        let tx = db.begin().await.unwrap();
+        let routes = seasons::for_show(&tx, "show").await.unwrap();
+        let episodes = routes.classify(items, &[]);
+        let result = labels::save(&tx, &routes, items, &episodes, token, label).await;
+        tx.commit().await.unwrap();
+        result
+    };
+    let first = classify(&items).await.label_review.unwrap().token.unwrap();
+    assert!(save(&items, &first, "Bogus").await.is_err());
+    save(&items, &first, "Mixed").await.unwrap();
+    assert!(save(&items, &first, "Filler").await.is_err());
+    let ep = classify(&items).await;
+    assert_eq!(ep.kind, EpisodeType::Mixed);
+    assert!(ep.kind.collection_eligible(ep.season));
+    assert_eq!(ep.absolute, None);
+    let prev = ep.label_review.unwrap().token.unwrap();
+    items[0].title = "Replaced".into();
+    assert!(save(&items, &prev, "Canon").await.is_err());
+    let changed = classify(&items).await;
+    assert_eq!(changed.kind, EpisodeType::Unknown);
+    let review = changed.label_review.unwrap();
+    assert!(review.stale && review.pending());
+    save(&items, &review.token.unwrap(), "Filler")
+        .await
+        .unwrap();
+    let ep = classify(&items).await;
+    assert_eq!(ep.kind, EpisodeType::Filler);
+    assert!(!ep.kind.collection_eligible(ep.season));
+    save(&items, &ep.label_review.unwrap().token.unwrap(), "Reset")
+        .await
+        .unwrap();
+    assert_eq!(classify(&items).await.kind, EpisodeType::Unknown);
+    assert_eq!(value(&db, LINKS).await, before);
+    assert_eq!(
+        value(&db, "SELECT CAST(count(*) AS TEXT) FROM episode_label").await,
+        "3"
+    );
+}
+
+#[tokio::test]
+async fn reviewed_filename_binding_requires_corroboration_and_survives_only_unchanged_syncs() {
+    let db = Database::connect("sqlite::memory:").await.unwrap();
+    legacy(&db).await;
+    db.execute_unprepared(
+        r#"UPDATE plex_shows SET title='Blood of Zeus',year=2020,slug=NULL,pinned=0,
+        episodes='[{"ratingKey":"item","parentIndex":1,"index":1,"title":"Episode 1"}]'"#,
+    )
+    .await
+    .unwrap();
+    initialize(&db).await.unwrap();
+    let show = plex_show::Entity::find().one(&db).await.unwrap().unwrap();
+    let mut page = serde_json::from_str::<Vec<Item>>(&show.episodes).unwrap();
+    let evidence = async |page: &[Item]| {
+        let mut evidence = external::Snapshot::default();
+        evidence.observe("show", page);
+        let tx = db.begin().await.unwrap();
+        evidence.apply(&tx).await.unwrap();
+        tx.commit().await.unwrap();
+        confirmed(
+            &db,
+            Reference::Plex {
+                machine: "server",
+                section: "section",
+                show: "show",
+                key: "item",
+            },
+        )
+        .await
+        .unwrap()
+    };
+    assert!(evidence(&page).await.is_empty());
+    page[0].media = serde_json::json!([{"Part":[{"file":"/fixture/Blood of Zeus (2020) {tvdb-361140}/Season 01/Blood of Zeus (2020) - S01E01 - 001 - A Call to Arms [HD].mkv"}]}]);
+    page[0].prepare_media();
+    let story = evidence(&page).await;
+    assert_eq!(story.len(), 1);
+    assert_eq!(evidence(&page).await, story);
+    let links = seasons::for_show(&db, "show").await.unwrap();
+    let ep = &links.classify(&page, &[])[0];
+    assert_eq!(ep.kind, EpisodeType::AnimeCanon);
+    assert_eq!(ep.absolute, None);
+    assert!(links.evidence_current(&page));
+    assert!(ep.label_review.as_ref().unwrap().file_title_identified);
+    assert!(!ep.plex_identified);
+    assert!(!serde_json::to_string(&page).unwrap().contains("fixture"));
+    page[0].media = serde_json::json!([{"Part":[{"file":"/fixture/Blood of Zeus (2020) {tvdb-361140}/Season 01/Blood of Zeus (2020) - S01E01 - 001 - The Raid [HD].mkv"}]}]);
+    page[0].prepare_media();
+    assert!(!links.evidence_current(&page));
+    assert!(evidence(&page).await.is_empty());
+    assert_eq!(
+        seasons::for_show(&db, "show")
+            .await
+            .unwrap()
+            .classify(&page, &[])[0]
+            .kind,
+        EpisodeType::Unknown
+    );
 }

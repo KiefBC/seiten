@@ -12,3 +12,6 @@
 !server/src/
 !public/
 !style/
+
+!app/examples/mapping_audit.rs
+!app/examples/review_classified.rs

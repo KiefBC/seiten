@@ -335,6 +335,8 @@ fn row(n: i32, title: &str, day: u32, kind: EpisodeType) -> Episode {
         season: None,
         number: Some(n),
         plex_identified: false,
+        classification_source: None,
+        label_review: None,
         anidb_hint: None,
         absolute: Some(n),
         title: title.into(),

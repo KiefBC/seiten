@@ -76,6 +76,9 @@ pub async fn library(state: &AppState) -> Result<Library> {
             slug: Some(guide.slug.clone()),
             total: list.len(),
             eligible: eligible_count(&list),
+            pending_labels: 0,
+            manual_labels: 0,
+            unknown_labels: 0,
             plex: false,
             tags: Vec::new(),
         });
@@ -93,7 +96,8 @@ pub async fn library(state: &AppState) -> Result<Library> {
             .and_then(|s| saved.get(s))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let count = eligible_count(&routes.classify(&items, primary));
+        let classified = routes.classify(&items, primary);
+        let count = eligible_count(&classified);
         let suggestion = seasons::suggestion(
             &row,
             &items,
@@ -116,6 +120,22 @@ pub async fn library(state: &AppState) -> Result<Library> {
             slug: row.slug,
             total: items.len(),
             eligible: count,
+            pending_labels: classified
+                .iter()
+                .filter_map(|e| e.label_review.as_ref())
+                .filter(|r| r.pending())
+                .count(),
+            manual_labels: classified
+                .iter()
+                .filter_map(|e| e.label_review.as_ref())
+                .filter(|r| r.manual.is_some() && !r.stale)
+                .count(),
+            unknown_labels: classified
+                .iter()
+                .filter(|e| {
+                    e.season.is_some_and(|s| s > 0) && e.kind == crate::EpisodeType::Unknown
+                })
+                .count(),
             plex: true,
             tags: discovery::Metadata::read(row.discovery.as_deref()).display_tags(),
         });
@@ -188,7 +208,10 @@ pub async fn detail(state: &AppState, id: &str) -> Result<Vec<Episode>> {
 async fn refresh(state: &AppState, catalog: &Catalog, key: &str) -> Result<series::Model> {
     let guide = afl::download(state, key).await?;
     let id = catalog.aid(&guide.title);
-    let show = afl::save(&state.db, key, guide, id).await?;
+    let show = {
+        let _writer = state.writer.lock().await;
+        afl::save(&state.db, key, guide, id).await?
+    };
     if anidb::enrich(state, &show).await.is_err() {
         eprintln!("Optional AniDB metadata unavailable for {}", show.slug);
     }
@@ -201,7 +224,7 @@ async fn titles(state: &AppState) -> Result<Catalog> {
 }
 
 pub async fn import(state: &AppState, input: &str, show: Option<String>) -> Result<String> {
-    let _guard = state.writer.try_lock().map_err(|_| BUSY)?;
+    let _guard = state.library_gate.try_lock().map_err(|_| BUSY)?;
     let key = afl::slug(input)?;
     let existing = match show {
         Some(id) => Some(
@@ -228,6 +251,7 @@ pub async fn import(state: &AppState, input: &str, show: Option<String>) -> Resu
         let mut active: plex_show::ActiveModel = row.into();
         active.slug = Set(Some(key.into()));
         active.pinned = Set(true);
+        let _writer = state.writer.lock().await;
         let tx = state.db.begin().await?;
         seasons::ensure_published(&tx, &guide).await?;
         let saved = active.update(&tx).await?;
@@ -242,7 +266,11 @@ pub async fn import(state: &AppState, input: &str, show: Option<String>) -> Resu
 }
 
 pub async fn start(state: AppState) -> Result<Job> {
-    let permit = state.writer.clone().try_lock_owned().map_err(|_| BUSY)?;
+    let permit = state
+        .library_gate
+        .clone()
+        .try_lock_owned()
+        .map_err(|_| BUSY)?;
     let plex = Plex::configured(&state.http)?;
     let job = begin_sync(&state).await;
     tokio::spawn(async move {
@@ -262,7 +290,7 @@ pub(super) async fn begin_sync(state: &AppState) -> Job {
     job
 }
 
-// Both manual and webhook callers hold the writer until the final job update.
+// Both manual and webhook callers hold the library gate through publication.
 pub(super) async fn run_sync(state: AppState, plex: Plex) -> bool {
     let status = state.job.clone();
     let result = tokio::spawn(async move { sync(&state, plex).await }).await;
@@ -492,6 +520,7 @@ async fn sync(state: &AppState, plex: Plex) -> Result<String> {
             synced_at: Set(now),
         });
     }
+    let _writer = state.writer.lock().await;
     let tx = state.db.begin().await?;
     plex_show::Entity::delete_many().exec(&tx).await?;
     for chunk in rows.chunks(100) {
@@ -501,8 +530,12 @@ async fn sync(state: &AppState, plex: Plex) -> Result<String> {
     }
     super::identity::sync_library(&tx, &machine, &sections).await?;
     identifiers.apply(&tx).await?;
+    let supplemental = super::identity::seasons::supplemental_count(&tx).await?;
     tx.commit().await?;
-    let mut message = format!("Synced {total} series · {matched} matched to guides.");
+    let mut message = format!("Synced {total} series · {matched} matched to AnimeFillerList.");
+    if supplemental > 0 {
+        message.push_str(&format!(" {supplemental} more with supplemental guides."));
+    }
     if total == 0 {
         message.push_str(" Check your Plex library selection.");
     }
@@ -516,7 +549,7 @@ async fn sync(state: &AppState, plex: Plex) -> Result<String> {
 }
 
 pub async fn create_collection(state: &AppState, id: &str) -> Result<String> {
-    let _guard = state.writer.try_lock().map_err(|_| BUSY)?;
+    let _guard = state.library_gate.try_lock().map_err(|_| BUSY)?;
     let row = plex_show::Entity::find_by_id(id)
         .one(&state.db)
         .await?
@@ -547,6 +580,11 @@ pub async fn create_collection(state: &AppState, id: &str) -> Result<String> {
     let guide = episodes(&tx, row.slug.as_deref()).await?;
     let routes = seasons::for_show(&tx, id).await?;
     tx.commit().await?;
+    if !routes.evidence_current(&live) {
+        return Err(Error(
+            "Plex episode identifiers changed. Sync your library first.",
+        ));
+    }
     let classified = routes.classify(&items, &guide);
     let keys: Vec<_> = items
         .iter()
@@ -565,7 +603,7 @@ pub async fn season_guide(
     input: Option<String>,
     first: i32,
 ) -> Result<String> {
-    let _guard = state.writer.try_lock().map_err(|_| BUSY)?;
+    let _guard = state.library_gate.try_lock().map_err(|_| BUSY)?;
     let row = plex_show::Entity::find_by_id(id)
         .one(&state.db)
         .await?
@@ -600,6 +638,7 @@ pub async fn season_guide(
     } else {
         None
     };
+    let _writer = state.writer.lock().await;
     let tx = state.db.begin().await?;
     if let Some(g) = &guide {
         // A previously saved guide can predate its first identity publication.
@@ -634,10 +673,11 @@ pub async fn season_guide(
 }
 
 pub async fn link_anidb(state: &AppState, id: &str, slug: &str, aid: i32) -> Result<String> {
-    let _guard = state.writer.try_lock().map_err(|_| BUSY)?;
+    let _guard = state.library_gate.try_lock().map_err(|_| BUSY)?;
     const UNAVAILABLE: Error =
         Error("The series match is no longer available. Refresh the library to check again.");
     let catalog = super::identity::automatic::active().ok_or(UNAVAILABLE)?;
+    let _writer = state.writer.lock().await;
     let tx = state.db.begin().await?;
     super::identity::confirm_guide_link(&tx, &catalog, id, slug, aid)
         .await
@@ -646,13 +686,36 @@ pub async fn link_anidb(state: &AppState, id: &str, slug: &str, aid: i32) -> Res
     Ok(format!("Linked the guide to AniDB {aid}."))
 }
 
+pub async fn set_label(state: &AppState, id: &str, token: &str, choice: &str) -> Result<String> {
+    let _guard = state.library_gate.try_lock().map_err(|_| BUSY)?;
+    let _writer = state.writer.lock().await;
+    let tx = state.db.begin().await?;
+    let show = plex_show::Entity::find_by_id(id)
+        .one(&tx)
+        .await?
+        .ok_or(REMOVED)?;
+    let items = inventory(&show)?;
+    let guide = episodes(&tx, show.slug.as_deref()).await?;
+    let routes = seasons::for_show(&tx, id).await?;
+    let classified = routes.classify(&items, &guide);
+    super::identity::labels::save(&tx, &routes, &items, &classified, token, choice).await?;
+    tx.commit().await?;
+    Ok(if choice == "Reset" {
+        "Label reset. Automatic classification restored."
+    } else {
+        "Label saved. Existing Plex collections are unchanged."
+    }
+    .into())
+}
+
 pub async fn review_episodes(
     state: &AppState,
     id: &str,
     tokens: Vec<String>,
     approve: bool,
 ) -> Result<String> {
-    let _guard = state.writer.try_lock().map_err(|_| BUSY)?;
+    let _guard = state.library_gate.try_lock().map_err(|_| BUSY)?;
+    let _writer = state.writer.lock().await;
     let tx = state.db.begin().await?;
     let show = plex_show::Entity::find_by_id(id)
         .one(&tx)
@@ -678,6 +741,8 @@ fn collection_includes_mixed_and_excludes_specials_regardless_of_label() {
         season: Some(0),
         number: Some(39),
         plex_identified: false,
+        classification_source: None,
+        label_review: None,
         anidb_hint: None,
         absolute: Some(590),
         title: "Crossover".into(),

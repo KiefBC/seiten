@@ -15,12 +15,16 @@ use crate::EpisodeType;
 
 pub mod automatic;
 pub(super) mod external;
+pub(super) mod file_titles;
 mod kai;
+pub(super) mod labels;
 mod one_piece;
 pub(crate) mod reviews;
 pub use reviews::local::{review_local, LocalReview};
 pub(crate) mod seasons;
 mod store;
+mod supplemental;
+pub(super) use store::insert;
 pub use store::providers;
 use store::{Decision, Entry, Observation};
 
@@ -57,7 +61,45 @@ pub async fn initialize(db: &DatabaseConnection) -> Result<Option<PathBuf>, DbEr
         tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(5)")
             .await?;
     }
-    tx.execute_unprepared(migration::SPECIAL_BINDINGS).await?;
+    if version < 6 {
+        tx.execute_unprepared(migration::SPECIAL_BINDINGS).await?;
+        tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(6)")
+            .await?;
+    }
+    if version < 7 {
+        tx.execute_unprepared(migration::MEDIA).await?;
+        tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(7)")
+            .await?;
+    }
+    if version < 8 {
+        tx.execute_unprepared(migration::PROBES).await?;
+        if version == 7 {
+            super::scanner::backfill(&tx).await?;
+        }
+        tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(8)")
+            .await?;
+    }
+    if version < 9 {
+        tx.execute_unprepared(migration::CONTENT).await?;
+        tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(9)")
+            .await?;
+    }
+    if version < 10 {
+        tx.execute_unprepared(migration::EVIDENCE).await?;
+        tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(10)")
+            .await?;
+    }
+    if version < 11 {
+        tx.execute_unprepared(migration::NOTIFICATIONS).await?;
+        tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(11)")
+            .await?;
+    }
+    if version < 12 {
+        tx.execute_unprepared(migration::UNLISTED).await?;
+        tx.execute_unprepared("INSERT INTO identity_migration(version) VALUES(12)")
+            .await?;
+    }
+    tx.execute_unprepared(migration::LABELS).await?;
     migration::finish(&tx).await?;
     tx.commit().await?;
     Ok(backup)
@@ -246,6 +288,17 @@ async fn publish_show(
                 return decision;
             }
             let Some(date) = item.date else {
+                if file_titles::edition(&show.title, show.year)
+                    && show.slug.is_none()
+                    && !show.pinned
+                {
+                    if let Some(story) = external.get(&(item.key.clone(), season, number)) {
+                        return Decision::Confirmed {
+                            story: story.clone(),
+                            reason: "reviewed_file_title",
+                        };
+                    }
+                }
                 return Decision::Candidate("missing_date");
             };
             let key = (normalize_title(&item.title), date);
@@ -464,3 +517,16 @@ pub async fn confirmed(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) async fn drop_evidence(db: &DatabaseConnection) {
+    db.execute_unprepared(
+        "DROP TABLE episode_label; DROP TABLE unlisted_review; DROP TABLE unlisted_candidate; DROP TABLE unlisted_comparison;
+        DROP TABLE media_change; DROP TABLE media_target_run; DROP TABLE media_delivery; DROP TABLE media_signal;
+        DROP TABLE current_media_link; DROP TABLE media_link_part;
+        DROP TABLE media_link_decision; DROP TABLE media_claim;
+        DROP TABLE media_source_anchor; DROP TABLE media_source_ref; DROP TABLE media_audit;",
+    )
+    .await
+    .unwrap();
+}
