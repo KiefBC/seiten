@@ -59,7 +59,6 @@ pub(super) async fn database(scratch: &Fixture) -> AppState {
             .unwrap()
             .leptos_options,
         db,
-        Default::default(),
     )
 }
 

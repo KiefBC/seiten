@@ -62,16 +62,21 @@ fn incomplete_or_incompatible_downloads_are_rejected() {
 }
 
 #[test]
-fn a_failed_or_older_refresh_retains_last_good_catalog() {
+fn local_cache_reads_are_offline_and_leave_the_file_untouched() {
     let dir = std::env::temp_dir().join(format!("seiten-cache-{}", uuid::Uuid::new_v4()));
-    let mut catalog = Catalog::parse(FRIBB, LISTS, BRIDGE).unwrap();
-    catalog.publish(&dir).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("public-mappings-v1.json");
+    assert!(Catalog::cached(&dir).is_err());
+    let catalog = Catalog::parse(FRIBB, LISTS, BRIDGE).unwrap();
+    let data = serde_json::to_vec(&catalog).unwrap();
+    std::fs::write(&path, &data).unwrap();
     let first = Catalog::cached(&dir).unwrap();
     assert_eq!(first.lookup(252322, 3, 1, "anidb"), Ok(Some((8550, 137))));
-    catalog.generated = "2026-12-12T00:00:00Z".into();
-    assert!(catalog.publish(&dir).is_err());
-    assert_eq!(Catalog::cached(&dir).unwrap().generated, first.generated);
-    std::fs::remove_file(dir.join("public-mappings-v1.json")).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), data);
+    std::fs::write(&path, b"<html>").unwrap();
+    assert!(Catalog::cached(&dir).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"<html>");
+    std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }
 
@@ -269,10 +274,12 @@ async fn saved_shift_can_be_undone_without_cache_and_stale_evidence_is_refused()
             .is_err()
     );
     tx.rollback().await.unwrap();
-    assert!(!seasons::load_with(&db, Some(&catalog))
+    let links = seasons::load_with(&db, Some(&catalog))
         .await
         .unwrap()
-        .contains_key("private"));
+        .remove("private")
+        .unwrap_or_default();
+    assert!(links.reviews.is_empty() && links.confirmed.is_empty());
 }
 
 #[tokio::test]
@@ -362,7 +369,7 @@ async fn primary_fixture() -> (sea_orm::DatabaseConnection, Catalog) {
 }
 
 #[tokio::test]
-async fn classified_primary_dates_require_review_and_keep_labels_on_undo() {
+async fn provisional_primary_dates_are_eligible_only_during_approval() {
     use crate::api::identity::{initialize, reviews, seasons};
     use sea_orm::{EntityTrait, TransactionTrait};
     let (db, catalog) = primary_fixture().await;
@@ -379,7 +386,8 @@ async fn classified_primary_dates_require_review_and_keep_labels_on_undo() {
             .map(|r| (r.current, r.current_kind))
             .collect::<Vec<_>>()
     };
-    assert_eq!(before[0].items[0].current, Some(1));
+    assert_eq!(before[0].items[0].current, None);
+    assert_eq!(before[0].items[0].current_kind, crate::EpisodeType::Unknown);
     let links = seasons::load_with(&db, Some(&catalog))
         .await
         .unwrap()
@@ -405,7 +413,8 @@ async fn classified_primary_dates_require_review_and_keep_labels_on_undo() {
         3
     );
     let after = catalog.audit(&db).await.unwrap();
-    assert_eq!(current(&before[0]), current(&after[0]));
+    assert_eq!(after[0].items[0].current, Some(1));
+    assert_eq!(after[0].items[0].current_kind, crate::EpisodeType::Canon);
     assert_eq!(after[0].items[0].status, "reviewed");
     let tx = db.begin().await.unwrap();
     reviews::apply_with(&tx, &show, &tokens[..1], false, None)
@@ -416,10 +425,9 @@ async fn classified_primary_dates_require_review_and_keep_labels_on_undo() {
         seasons::load(&db).await.unwrap()["private"].confirmed.len(),
         2
     );
-    assert_eq!(
-        current(&before[0]),
-        current(&catalog.audit(&db).await.unwrap()[0])
-    );
+    let undone = catalog.audit(&db).await.unwrap();
+    assert_eq!(current(&undone[0])[0], current(&before[0])[0]);
+    assert_eq!(current(&undone[0])[1..], current(&after[0])[1..]);
 }
 
 #[tokio::test]
@@ -526,10 +534,7 @@ async fn numbered_titles_require_approval_and_support_offline_undo() {
     let links = seasons::load_with(&db, Some(&catalog)).await.unwrap();
     assert!(links["private"].confirmed.is_empty());
     assert_eq!(links["private"].reviews.len(), 3);
-    assert_eq!(
-        catalog.audit(&db).await.unwrap()[0].items[0].current,
-        Some(1)
-    );
+    assert_eq!(catalog.audit(&db).await.unwrap()[0].items[0].current, None);
 }
 
 #[tokio::test]
@@ -661,7 +666,7 @@ async fn guide_link_uses_regular_order_and_preserves_reviews_for_explicit_approv
     assert_eq!(try_guide_link(&db, &catalog).await, Some(132));
     assert_eq!(
         catalog.audit(&db).await.unwrap()[0].items[0].status,
-        "agrees"
+        "candidate"
     );
 }
 
@@ -901,7 +906,6 @@ async fn local_review_binds_the_checked_episode_and_survives_offline_until_undo(
             .unwrap()
             .leptos_options,
         db.clone(),
-        Default::default(),
     );
     let mut pending = review_local(&state, None).await.unwrap();
     assert!(review_local(&state, Some(&pending)).await.is_err());
@@ -967,7 +971,6 @@ async fn local_review_preserves_provider_evidence_and_marks_only_the_checked_pos
             .unwrap()
             .leptos_options,
         db,
-        Default::default(),
     );
     let before = catalog.audit(&state.db).await.unwrap();
     let mut rows = review_local(&state, None).await.unwrap();
@@ -975,7 +978,14 @@ async fn local_review_preserves_provider_evidence_and_marks_only_the_checked_pos
     review_local(&state, Some(&rows[..1])).await.unwrap();
     let after = catalog.audit(&state.db).await.unwrap();
     for (a, b) in before[0].items.iter().zip(&after[0].items) {
-        assert_eq!(a.status, b.status);
+        if b.number == Some(1) {
+            assert_eq!(a.status, "candidate");
+            assert_eq!(b.status, "agrees");
+            assert_eq!(b.current, Some(1));
+        } else {
+            assert_eq!(a.status, b.status);
+            assert_eq!(a.current, b.current);
+        }
         assert_eq!(a.mapped, b.mapped);
         assert_eq!(b.local_reviewed, b.number == Some(1));
     }

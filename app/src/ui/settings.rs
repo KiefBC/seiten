@@ -18,6 +18,17 @@ pub fn SettingsPage() -> impl IntoView {
                         Err(_) => view! { <p role="alert">"Couldn’t load settings. Reload to try again."</p> }.into_any(),
                     })}
                 </Suspense>
+                <section aria-label="Provider credits">
+                    <h2>"Credits"</h2>
+                    <p>"Optional providers check episode identities and suggest labels. Automatic decisions are off by default. Review evidence in Library."</p>
+                    <p><a href="https://thetvdb.com/" rel="noreferrer">"TheTVDB"</a>" · "
+                        <a href="https://www.tvmaze.com/api" rel="noreferrer">"TVmaze"</a>" · "
+                        <a href="https://fillerlists.com/data" rel="noreferrer">"FillerLists and its sources"</a>" · "
+                        <a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="noreferrer">"CC BY-SA 4.0"</a>
+                    </p>
+                    <a href="https://www.themoviedb.org/" rel="noreferrer"><img src="/tmdb.svg" width="84" height="61" alt="TMDB" /></a>
+                    <p>"This product uses the TMDB API but is not endorsed or certified by TMDB."</p>
+                </section>
             </div>
         </div>
     }

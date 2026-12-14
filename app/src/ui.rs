@@ -16,13 +16,14 @@ use discover::Discover;
 use leptos::reactive::spawn_local;
 use leptos_router::hooks::{use_navigate, use_query_map};
 
-const GUIDES: [(&str, &str); 6] = [
-    ("naruto", "Naruto"),
-    ("one-piece", "One Piece"),
-    ("demon-slayer-kimetsu-no-yaiba", "Demon Slayer"),
-    ("attack-titan", "Attack on Titan"),
-    ("bleach", "Bleach"),
-    ("death-note", "Death Note"),
+// Tiles in the bundled guides.webp sprite, in reading order.
+const ART_SLUGS: [&str; 6] = [
+    "naruto",
+    "one-piece",
+    "demon-slayer-kimetsu-no-yaiba",
+    "attack-titan",
+    "bleach",
+    "death-note",
 ];
 
 #[component]
@@ -75,6 +76,7 @@ struct Controls {
     busy: RwSignal<bool>,
     job: RwSignal<Job>,
     setup: RwSignal<bool>,
+    reopen_identity: RwSignal<Option<String>>,
 }
 
 impl Controls {
@@ -145,24 +147,13 @@ impl Controls {
         });
     }
 
-    fn import(self, input: String, show: Option<String>) {
-        let navigate = use_navigate();
+    fn link_guide(self, input: String, show: String) {
         self.busy.set(true);
-        self.message("Loading the episode guide…".into(), false);
         spawn_local(async move {
-            match import_guide(input.clone(), show.clone()).await {
+            match link_saved_guide(input, show).await {
                 Ok(text) => {
                     self.message(text, false);
                     self.reload().await;
-                    if show.is_none() {
-                        let slug = input
-                            .trim()
-                            .trim_end_matches('/')
-                            .rsplit('/')
-                            .next()
-                            .unwrap_or_default();
-                        navigate(&link(&format!("guide:{slug}")), Default::default());
-                    }
                 }
                 Err(e) => self.fail(e),
             }
@@ -174,6 +165,23 @@ impl Controls {
         self.message("Checking the series match…".into(), false);
         spawn_local(async move {
             match link_anidb(id, slug, aid).await {
+                Ok(text) => {
+                    self.message(text, false);
+                    self.reload().await;
+                }
+                Err(e) => self.fail(e),
+            }
+        });
+    }
+
+    fn approve(self, id: String, tokens: Vec<String>) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        self.message("Checking selected episodes…".into(), false);
+        spawn_local(async move {
+            match approve_episode_labels(id, tokens).await {
                 Ok(text) => {
                     self.message(text, false);
                     self.reload().await;
@@ -284,6 +292,7 @@ fn Dashboard(initial: Library) -> impl IntoView {
         }),
         data: RwSignal::new(initial),
         setup: RwSignal::new(false),
+        reopen_identity: RwSignal::new(None),
     };
     provide_context(ui);
     let query = use_query_map();
@@ -468,9 +477,8 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
                 {if guides {
                     view! {
                         <p>
-                            "Save an AnimeFillerList guide or open a matched series to create a collection in Plex."
+                            "Saved guides are historical snapshots. Link one from your Plex library to use its episode labels."
                         </p>
-                        <Import />
                     }
                         .into_any()
                 } else {
@@ -511,7 +519,7 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
             </div>
         </div>
         <div class="wrap content">
-            {(!guides).then(|| view!{ <LabelIndex shows=shows /> })}
+            {(!guides).then(|| view!{ <section aria-label="Review center"><LabelIndex shows=shows /></section> })}
             {(total > 0)
                 .then(move || {
                     view! {
@@ -580,119 +588,56 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
                     }
                         .into_any()
                 })}
-            {(guides || total == 0).then(move || view! { <Featured guides=guides /> }.into_any())}
         </div>
     }
 }
 
 #[component]
-fn Import(#[prop(optional)] show: Option<String>) -> impl IntoView {
+fn GuidePicker(input: RwSignal<String>, label: &'static str) -> impl IntoView {
     let ui = expect_context::<Controls>();
-    let input = RwSignal::new(String::new());
-    let linking = show.is_some();
     let saved = ui.data.with_untracked(|d| {
         d.shows
             .iter()
             .filter(|s| !s.plex)
-            .cloned()
+            .filter_map(|s| Some((s.slug.clone()?, s.title.clone())))
             .collect::<Vec<_>>()
     });
+    let selected = input.get_untracked();
     view! {
-        <form on:submit=move |ev| {
+        <select required aria-label=label on:change=move |ev| input.set(event_target_value(&ev))>
+            <option value="">"Choose a saved guide"</option>
+            {saved.into_iter().map(|(slug,title)| {
+                let current=slug==selected;
+                view!{<option selected=current value=slug>{title}</option>}
+            }).collect_view()}
+        </select>
+    }
+}
+
+#[component]
+fn SavedGuide(show: String) -> impl IntoView {
+    let ui = expect_context::<Controls>();
+    let input = RwSignal::new(String::new());
+    view! {
+        <form class="saved-guide" on:submit=move |ev| {
             ev.prevent_default();
             if !ui.busy.get_untracked() {
-                ui.import(input.get_untracked(), show.clone());
+                ui.link_guide(input.get_untracked(),show.clone());
             }
         }>
-            <input
-                required
-                maxlength="300"
-                aria-label="AnimeFillerList show URL or slug"
-                placeholder=if linking {
-                    "Saved guide or show URL"
-                } else {
-                    "AnimeFillerList URL or slug"
-                }
-                list=linking.then_some("saved-guides")
-                on:input=move |ev| input.set(event_target_value(&ev))
-            />
-            {linking
-                .then(|| {
-                    view! {
-                        <datalist id="saved-guides">
-                            {saved
-                                .into_iter()
-                                .map(|s| view! { <option value=s.slug>{s.title}</option> })
-                                .collect_view()}
-                        </datalist>
-                    }
-                })}
+            <GuidePicker input=input label="Saved guide" />
             <button class="primary" disabled=move || ui.busy.get()>
-                <Icon name="plus" />
-                {if linking { "Link guide" } else { "Save guide" }}
+                <Icon name="plus" />"Link guide"
             </button>
         </form>
     }
 }
 
 fn art(slug: Option<&str>) -> String {
-    GUIDES
+    ART_SLUGS
         .iter()
-        .position(|(key, _)| Some(*key) == slug)
+        .position(|key| Some(*key) == slug)
         .map_or("cover fallback".into(), |i| format!("cover art art{i}"))
-}
-
-#[component]
-fn Featured(guides: bool) -> impl IntoView {
-    let ui = expect_context::<Controls>();
-    view! {
-        <section>
-            <div class="toolbar">
-                <h2>"Popular guides"</h2>
-                {(!guides)
-                    .then(|| {
-                        view! { <a href="/?tab=guides">"Add a guide"<Icon name="arrow" /></a> }
-                    })}
-            </div>
-            <div class="grid featured">
-                {GUIDES
-                    .into_iter()
-                    .map(|(slug, name)| {
-                        let id = format!("guide:{slug}");
-                        let saved = ui.data.with_untracked(|d| d.shows.iter().any(|s| s.id == id));
-                        let cover = view! {
-                            <div class=art(Some(slug))>
-                                <span class="corner">
-                                    <Icon name=if saved { "book" } else { "plus" } />
-                                </span>
-                            </div>
-                            <strong>{name}</strong>
-                        };
-                        if saved {
-                            view! {
-                                <a class="card" href=link(&id)>
-                                    {cover}
-                                </a>
-                            }
-                                .into_any()
-                        } else {
-                            view! {
-                                <button
-                                    class="card"
-                                    disabled=move || ui.busy.get()
-                                    aria-label=format!("Save {name} guide")
-                                    on:click=move |_| ui.import(slug.into(), None)
-                                >
-                                    {cover}
-                                </button>
-                            }
-                                .into_any()
-                        }
-                    })
-                    .collect_view()}
-            </div>
-        </section>
-    }
 }
 
 #[component]
@@ -700,7 +645,6 @@ fn Card(show: Summary) -> impl IntoView {
     let initial = show.title.chars().next().unwrap_or('?');
     let fallback = art(show.slug.as_deref());
     let poster = show.poster;
-    let alternate = show.guide_art;
     view! {
         <div class="series-card">
             <a class="card" href=link(&show.id)>
@@ -709,7 +653,7 @@ fn Card(show: Summary) -> impl IntoView {
                     {fallback
                         .ends_with("fallback")
                         .then(|| view! { <span class="letter">{initial}</span> })}
-                    <Poster poster=poster alternate=alternate />
+                    <Poster poster=poster alternate=None />
                     {show.year.map(|year| view! { <span class="corner">{year}</span> })}
                 </div>
                 <strong>{show.title}</strong>
@@ -800,6 +744,10 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
         All,
         Collection,
         Pending,
+        Accepted,
+        Dismissed,
+        Proposals,
+        Differences,
         Manual,
         Kind(EpisodeType),
     }
@@ -807,6 +755,17 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
         fn includes(self, e: &Episode) -> bool {
             match self {
                 Self::All => true,
+                Self::Differences => e.label_review.as_ref().is_some_and(|r| {
+                    !r.dismissed && r.preview.as_ref().is_some_and(|p| p.discrepancy)
+                }),
+                Self::Accepted => e
+                    .label_review
+                    .as_ref()
+                    .is_some_and(|r| r.accepted.is_some()),
+                Self::Dismissed => e.label_review.as_ref().is_some_and(|r| r.dismissed),
+                Self::Proposals => e.label_review.as_ref().is_some_and(|r| {
+                    !r.dismissed && r.preview.as_ref().is_some_and(|p| p.addition)
+                }),
                 Self::Pending => e.label_review.as_ref().is_some_and(LabelReview::pending),
                 Self::Manual => e
                     .label_review
@@ -822,7 +781,19 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
     let edited = items.iter().any(|e| Manual.includes(e));
     let query = use_query_map();
     let mode = query.with_untracked(|q| q.get("labels"));
-    let initial = if mode.as_deref() == Some("manual") && edited {
+    let proposals = items.iter().any(|e| Proposals.includes(e));
+    let differences = items.iter().any(|e| Differences.includes(e));
+    let accepted = items.iter().any(|e| Accepted.includes(e));
+    let dismissed = items.iter().any(|e| Dismissed.includes(e));
+    let initial = if mode.as_deref() == Some("accepted") && accepted {
+        Accepted
+    } else if mode.as_deref() == Some("dismissed") && dismissed {
+        Dismissed
+    } else if mode.as_deref() == Some("differences") && differences {
+        Differences
+    } else if mode.as_deref() == Some("proposals") && proposals {
+        Proposals
+    } else if mode.as_deref() == Some("manual") && edited {
         Manual
     } else if mode.as_deref() == Some("unknown") && unknown > 0 {
         Kind(Unknown)
@@ -845,6 +816,18 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
     if pending > 0 {
         filters.push(Pending);
     }
+    if differences {
+        filters.push(Differences);
+    }
+    if accepted {
+        filters.push(Accepted);
+    }
+    if dismissed {
+        filters.push(Dismissed);
+    }
+    if proposals {
+        filters.push(Proposals);
+    }
     if edited {
         filters.push(Manual);
     }
@@ -857,6 +840,26 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
     if plex {
         items.reverse();
     }
+    let options: Vec<_> = items
+        .iter()
+        .filter_map(|e| {
+            let r = e.label_review.as_ref()?;
+            let proposal = r.preview.as_ref()?;
+            if !proposal.addition || !r.can_accept() {
+                return None;
+            }
+            Some((
+                r.token.clone()?,
+                format!(
+                    "S{:02} E{:02} · {} → {}",
+                    e.season?,
+                    e.number?,
+                    e.title,
+                    proposal.proposed?.label()
+                ),
+            ))
+        })
+        .collect();
     let items = StoredValue::new(items);
     view! {
         {(pending>0).then(||view!{
@@ -883,7 +886,7 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
                                 on:click=move |_| filter.set(kind)
                             >
                                 {if let Kind(k) = kind { Some(view! { <i class=k.label() /> }) } else { None }}
-                                {match kind { All => "All", Collection => "Collection", Pending => "Needs review", Manual => "Your labels", Kind(k) => k.label() }}
+                                {match kind { All => "All", Collection => "Collection", Pending => "Needs review", Accepted => "Accepted evidence", Dismissed => "Dismissed reviews", Proposals => "Explicit additions", Differences => "Provider differences", Manual => "Your labels", Kind(k) => k.label() }}
                                 <span>{count}</span>
                             </button>
                         }
@@ -891,6 +894,9 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
                     .collect_view()}
             </div>
         </div>
+        {(!options.is_empty()).then(||view!{
+            <div hidden=move ||filter.get()!=Proposals><labels::BatchApproval options=options id=id /></div>
+        })}
         <ol>
             {move || {
                 let selected = filter.get();

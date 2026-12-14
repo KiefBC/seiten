@@ -179,7 +179,7 @@ pub(in crate::api) async fn sync_tags(
     shows: &[&Item],
     old: &HashMap<String, plex_show::Model>,
 ) -> HashMap<String, Metadata> {
-    let index = Index::new(&mappings(state).await);
+    let index = Index::new(mappings(state));
     let now = Utc::now().timestamp();
     let mut result = HashMap::new();
     let mut missing = HashSet::new();
