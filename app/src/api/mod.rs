@@ -6,6 +6,7 @@ pub mod library;
 mod matching;
 pub mod plex;
 pub mod resolver;
+pub mod scanner;
 mod settings;
 pub mod tautulli;
 

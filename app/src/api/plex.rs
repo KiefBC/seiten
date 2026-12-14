@@ -92,6 +92,8 @@ pub(super) struct Item {
     // Never persist Plex's full file paths, resource keys or stream URLs.
     #[serde(rename = "Media", default, skip_serializing)]
     pub media: Value,
+    #[serde(default, skip_serializing)]
+    pub edition_title: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<MediaFile>,
 }
@@ -444,16 +446,19 @@ impl Plex {
         .await
     }
 
-    pub async fn episodes(&self, id: &str, section: &str) -> Result<Vec<Item>> {
+    pub async fn episode_parts(&self, id: &str, section: &str) -> Result<Vec<Item>> {
         if !numeric(id) {
             return Err(INVALID);
         }
-        let mut items = self
-            .items(
-                &format!("/library/metadata/{id}/allLeaves?includeGuids=1"),
-                section,
-            )
-            .await?;
+        self.items(
+            &format!("/library/metadata/{id}/allLeaves?includeGuids=1"),
+            section,
+        )
+        .await
+    }
+
+    pub async fn episodes(&self, id: &str, section: &str) -> Result<Vec<Item>> {
+        let mut items = self.episode_parts(id, section).await?;
         for episode in &mut items {
             episode.files = media_files(&episode.media.take());
         }

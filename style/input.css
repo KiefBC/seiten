@@ -718,3 +718,34 @@ body:has(#site-menu[open]) { overflow: hidden }
 .episode-review small { color: var(--sea) }
 .episode-review b { color: var(--paper) }
 .episode-reviews button { max-width: 100%; white-space: normal }
+
+.local-root { display:flex; flex-wrap:wrap; gap:16px; align-items:center; justify-content:space-between; padding:18px 22px }
+.local-root > div { min-width:0; flex:1 1 17rem; overflow-wrap:anywhere }
+.local-root strong { color:var(--sea) }
+.settings .local-root p { margin-top:5px; font-size:.86rem }
+.local-root .secondary { min-height:44px; white-space:nowrap }
+.stream-list { margin-top:16px; border:1px solid var(--line); border-radius:16px; overflow-wrap:anywhere }
+.stream-list .local-root + .local-root { border-top:1px solid var(--line) }
+.local-root.verification { padding-top:4px }
+.local-root.verification .secondary { white-space:normal; max-width:100% }
+.file-audit { margin:16px 0 }
+.file-audit select, .file-audit input { background:var(--ink); color:var(--paper); padding:8px; border:1px solid var(--line); border-radius:8px; max-width:100% }
+.file-audit input { display:block; width:100% }
+.file-audit summary { cursor:pointer; color:var(--sea); padding:10px 0 }
+.file-audit .secondary { margin:6px 6px 0 0; white-space:normal; max-width:100% }
+
+.unlisted { background: #0c182c; border-block: 1px solid var(--line) }
+.unlisted-list { border-top: 1px solid var(--line) }
+.unlisted label { flex-wrap: wrap; gap: 6px; font-size: .84rem; color: var(--soft) }
+.unlisted select { min-height: 44px; color: var(--paper) }
+.unlisted .unlisted-controls { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; align-items: center }
+.unlisted .secondary { margin: 0 }
+.unlisted-video small { display: block; margin-top: 6px; color: var(--soft); font-variant-numeric: tabular-nums }
+.unlisted .unlisted-saved { display: inline-block; color: var(--canon); margin-inline-start: 12px; font-size: .83rem }
+.settings .unlisted-message { margin: 0; padding: 12px 22px 18px }
+.settings .unlisted .held { color: #ffd99d }
+@media (max-width: 680px) {
+  .unlisted .local-root { padding: 16px; gap: 12px }
+  .unlisted .unlisted-controls { justify-content: flex-start }
+  .unlisted .unlisted-saved { display: block; margin: 4px 0 0 }
+}

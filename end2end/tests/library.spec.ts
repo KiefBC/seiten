@@ -1,7 +1,7 @@
 import { test as base, type Locator, expect } from "@playwright/test";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, mkdtempSync, rmSync, rmdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { type AddressInfo, createServer as createSocket } from "node:net";
 import { tmpdir } from "node:os";
@@ -23,7 +23,7 @@ function mockState() {
     metadata: new Map<number, {title?:string; originallyAvailableAt:string}>(),
     machine: "machine1", section: 2, fail: false, omitKey: "",
     pageFault: null as "changed total" | "duplicate key" | null,
-    holdEpisodes: false, episodeIds: false,
+    holdEpisodes: false, episodeIds: false, auditParts:false, changedEdition:false,
     releaseEpisodes: undefined as (() => void) | undefined,
     scans: 0, aniListAttempts: 0, missing: -1,
     writes: [] as URL[],
@@ -33,11 +33,17 @@ function mockState() {
 }
 
 const token = "test-token-must-stay-on-server";
+const auditFile = "never-expose-Cafe\u0301.mkv";
 const webhookToken = "mock-tautulli-secret";
+const sonarrToken = "mock-import-key";
+const rescanToken = "mock-rescan-key";
 
-const test = base.extend<{site: Site; mappingCache: boolean}>({
+const test = base.extend<{site: Site; mappingCache: boolean; localMedia: boolean; auditMedia:boolean; unlistedMedia:boolean}>({
   mappingCache: [false, {option:true}],
-  site: async ({page, mappingCache}, use) => {
+  auditMedia: [false,{option:true}],
+  unlistedMedia: [false,{option:true}],
+  localMedia: [false, {option:true}],
+  site: async ({page, mappingCache, localMedia, auditMedia, unlistedMedia}, use) => {
     const mock = mockState();
     const {writes, collections, extraEpisodes} = mock;
     const dir = mkdtempSync(join(tmpdir(), "seiten-test-"));
@@ -98,7 +104,7 @@ const test = base.extend<{site: Site; mappingCache: boolean}>({
           const offset = Number(req.headers["x-plex-container-start"]);
           return send({ size: 1, totalSize: 2, offset, Metadata: [
             offset === 0 ? { ratingKey: "11", ...mock.series, Genre: [{tag:"Action"},{tag:"Slice of Life"},{tag:"Adventure"}], thumb: "/library/metadata/11/thumb/700" }
-              : { ratingKey: "12", title: "Unlisted Show", Genre: [{tag:"Slice of Life"},{tag:"Action"}], Country: [{tag:"Japan"}], thumb: "/library/collections" },
+              : { ratingKey: "12", title: mock.changedEdition?"Another edition":"Unlisted Show", Genre: [{tag:"Slice of Life"},{tag:"Action"}], Country: [{tag:"Japan"}], thumb: "/library/collections" },
           ] });
         }
         case "/library/metadata/11/thumb/700":
@@ -127,6 +133,8 @@ const test = base.extend<{site: Site; mappingCache: boolean}>({
                 {streamType:3, language:"English", codec:"srt"},
               ]}],
             }]}),
+            ...(mock.auditParts && absolute===1 && url.pathname==="/library/metadata/12/allLeaves" &&
+                {Media:[{id:3,Part:[{id:4,file:"/mapped/shows/never-expose-Café.mkv",size:statSync(join(media,names[0])).size}]}]}),
           })));
         case "/library/sections/2/collections":
           return send({ librarySectionID: "2", size: collections.size,
@@ -180,6 +188,18 @@ const test = base.extend<{site: Site; mappingCache: boolean}>({
         },
       }));
     }
+    const media = join(realpathSync(dir), "private-directory");
+    const names = [auditMedia ? auditFile : "never-expose.mkv", "example.ass", "staging.mp4.part"];
+    if (unlistedMedia) {
+      names.push("hidden-name OVA.mkv", "hidden-name S02E11.mkv", "hidden-name NCED1.mkv",
+        ...Array.from({length:7},(_,i)=>`hidden-name ${i}.mkv`));
+    }
+    if (localMedia) {
+      mkdirSync(media);
+      for (const name of names.slice(1)) writeFileSync(join(media,name), "test");
+      execFileSync("ffmpeg",["-v","error","-f","lavfi","-i","color=s=64x48:d=0.2","-c:v","mpeg4",join(media,names[0])]);
+      for (const name of names) utimesSync(join(media,name), 1, 1);
+    }
     const app = spawn(resolve("../target/debug/server"), [], {
       cwd: dir, stdio: ["ignore", "ignore", "inherit"],
       env: {
@@ -187,10 +207,11 @@ const test = base.extend<{site: Site; mappingCache: boolean}>({
         LEPTOS_SITE_ROOT: resolve("../target/site"), LEPTOS_OUTPUT_NAME: "seiten",
         HTTPS_PROXY: mockUrl, NO_PROXY: "127.0.0.1",
         SEITEN_EPISODE_MAPPINGS: mappings,
+        ...(localMedia && {SONARR_WEBHOOK_TOKEN:sonarrToken, SEITEN_RESCAN_TOKEN:rescanToken, SEITEN_MEDIA_ROOTS: JSON.stringify([{id:"anime", path:media, probe:!unlistedMedia, on_library_change:true, sonarr:[{instance:"fixture",prefix:"/imported"}], hash_mib_per_second:8, ed2k:true,...(auditMedia && {plex:[{instance:"machine1",library:"2",prefix:"/mapped/shows"}]})}])}),
         ...(mappingCache && {SEITEN_MAPPING_CACHE:dir}),
         DATABASE_URL: "sqlite://" + db + "?mode=rwc",
         RECOMMENDATION_TTL_SECONDS: "1200", TAUTULLI_WEBHOOK_TOKEN: webhookToken,
-        PLEX_URL: mockUrl, PLEX_TOKEN: token,
+        ...((!localMedia || auditMedia) && {PLEX_URL: mockUrl, PLEX_TOKEN: token}),
       },
     });
     const errors: string[] = [];
@@ -240,6 +261,10 @@ const test = base.extend<{site: Site; mappingCache: boolean}>({
       for (const suffix of ["","-journal","-shm","-wal"]) rmSync(db+suffix, {force:true});
       rmSync(mappings, {force:true});
       if (mappingCache) rmSync(cache,{force:true});
+      if (localMedia) {
+        for (const name of names) rmSync(join(media,name));
+        rmdirSync(media);
+      }
       rmdirSync(dir);
     }
   },
@@ -1082,4 +1107,244 @@ test("a missing series start date cannot relink a remake to an older cached guid
   `]);
   await sync();
   await expect.poll(linked).toBe("remake");
+});
+
+test.describe("local inventory", () => {
+  test.use({localMedia:true});
+  test("authorized library notifications reconcile only configured roots without Plex", async ({page,site})=>{
+    const url=site.host+"/webhooks/tautulli/recently-added";
+    const query=(sql:string)=>execFileSync("sqlite3",[site.db,sql],{encoding:"utf8"}).trim();
+    expect((await page.request.post(url)).status()).toBe(401);
+    expect(query("SELECT count(*) FROM scan_run")).toBe("0");
+    for(let n=0;n<3;n++){
+      const response=await page.request.post(url,{headers:{Authorization:"Bearer "+webhookToken},data:{path:"../downloads",hash:true}});
+      expect(response.status()).toBe(202);
+    }
+    await expect.poll(()=>query("SELECT count(*) FROM scan_run WHERE outcome='complete'"),{timeout:10000}).toBe("1");
+    expect(query("SELECT count(*) FROM media_location WHERE kind='video'")).toBe("1");
+    expect(query("SELECT count(*) FROM hash_job")).toBe("0");
+    expect(site.mock.scans).toBe(0);
+  });
+  test("scans from Settings without Plex and keeps paths private", async ({page, site}) => {
+    const responses: Promise<string>[] = [];
+    page.on("response", response => {
+      if (response.url().includes("/api/")) responses.push(response.text().catch(() => ""));
+    });
+    await page.setViewportSize({width:320, height:740});
+    await page.goto(site.host+"/settings",{waitUntil:"networkidle"});
+    const section = page.locator("section").filter({hasText:"Local media"});
+    await expect(section).toContainText("anime");
+    await section.getByRole("button",{name:"Scan now"}).press("Enter");
+    await expect(section).toContainText("1 video");
+    await expect(section).toContainText("1 subtitle");
+    execFileSync("sqlite3",[site.db,"UPDATE file_observation SET observed_at=observed_at-120"]);
+    await section.getByRole("button",{name:"Scan now"}).press("Enter");
+    await expect(section).toContainText("1 analyzed",{timeout:15000});
+    await section.getByRole("button",{name:"Stream details"}).press("Enter");
+    await expect(section).toContainText("64×48");
+    await expect(section).toContainText("mpeg4");
+    const query=(sql:string)=>execFileSync("sqlite3",[site.db,sql],{encoding:"utf8"}).trim();
+    expect(query("SELECT count(*) FROM media_content")).toBe("0");
+    await section.getByRole("button",{name:"Verify new"}).press("Enter");
+    await expect(section).toContainText("BLAKE3 + ED2K");
+    expect(query("SELECT count(*) FROM hash_job")).toBe("0");
+    await section.getByRole("button",{name:"Start verification"}).press("Enter");
+    await expect(section).toContainText("1 verified",{timeout:15000});
+    expect(query("SELECT count(*) FROM observation_content")).toBe("1");
+    await section.getByRole("button",{name:"Open file audit"}).press("Enter");
+    await expect(section).toContainText("1 unlinked");
+    await expect(section).toContainText("No Plex mapping");
+    const digests=query("SELECT digest FROM media_content UNION ALL SELECT digest FROM media_digest").split("\n");
+    expect(digests.map(d=>d.length)).toEqual([64,32]);
+    await section.getByRole("button",{name:"Verify again"}).press("Enter");
+    await section.getByRole("button",{name:"Go back"}).press("Enter");
+    await expect(section.getByRole("button",{name:"Start verification"})).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    await page.reload({waitUntil:"networkidle"});
+    await expect(section).toContainText("1 video");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    const content = [await page.content(), ...await Promise.all(responses)].join("");
+    expect(content).not.toMatch(/private-directory|never-expose/);
+    for (const digest of digests) expect(content).not.toContain(digest);
+    expect(site.mock.scans).toBe(0);
+    expect(site.mock.writes).toHaveLength(0);
+  });
+});
+
+test.describe("file audit",()=>{
+  test.use({localMedia:true,auditMedia:true});
+  test("reads mapped parts on demand, reviews locally and retains evidence offline", async ({page,site})=>{
+    site.mock.episodeIds=true;
+    await site.sync();
+    const query=(sql:string)=>execFileSync("sqlite3",[site.db,sql],{encoding:"utf8"}).trim();
+    const ledger=()=>query("SELECT * FROM current_identity ORDER BY source_episode_id; SELECT * FROM classification_claim ORDER BY source_episode_id,revision_id;");
+    const before=ledger();
+    const responses:Promise<string>[]=[];
+    page.on("response",r=>{if(r.url().includes("/api/"))responses.push(r.text().catch(()=>""));});
+    await page.goto(site.host+"/settings",{waitUntil:"networkidle"});
+    const section=page.locator("section").filter({hasText:"Local media"});
+    const press=(name:string)=>section.getByRole("button",{name,exact:true}).press("Enter");
+    await press("Scan now");
+    await expect(section).toContainText("1 video");
+    query("UPDATE file_observation SET observed_at=observed_at-120");
+    await press("Scan now");
+    await expect(section).toContainText("1 analyzed",{timeout:15000});
+    await press("Verify new");
+    await press("Start verification");
+    await expect(section).toContainText("1 verified",{timeout:15000});
+    const scans=site.mock.scans;
+    await press("Open file audit");
+    await expect(section).toContainText("1 unlinked");
+    expect(site.mock.scans).toBe(scans);
+    site.mock.auditParts=true;
+    site.mock.changedEdition=true;
+    await press("Compare with Plex");
+    await expect(section).toContainText("Conflicts 1");
+    await expect(section.getByRole("button",{name:"Accept link"})).toHaveCount(0);
+    site.mock.changedEdition=false;
+    await press("Compare with Plex");
+    await expect(section).toContainText("Unlisted Show · S01E01");
+    await expect(section).toContainText("Plex reports 1 of");
+    await expect(section).toContainText("Unicode path match");
+    expect(query("SELECT count(*) FROM media_link_decision")).toBe("0");
+    site.mock.holdEpisodes=true;
+    await press("Compare with Plex");
+    await expect.poll(()=>Boolean(site.mock.releaseEpisodes)).toBe(true);
+    query("UPDATE media_job SET state='offline'");
+    site.mock.releaseEpisodes!();
+    await expect(section).toContainText("Couldn’t complete the request");
+    await expect(section.getByRole("button",{name:"Accept link"})).toHaveCount(0);
+    expect(query("SELECT count(*) FROM media_audit")).toBe("2");
+    query("UPDATE media_job SET state='idle'");
+    await press("Compare with Plex");
+    await press("Accept link");
+    await expect(section).toContainText("1 reviewed story");
+    await page.setViewportSize({width:320,height:740});
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    site.mock.fail=true;
+    await press("Compare with Plex");
+    await expect(section).toContainText("Last known Plex claim");
+    await expect(section.getByRole("button",{name:"Accept link"})).toHaveCount(0);
+    await press("Undo review");
+    await expect(section).toContainText("0 reviewed stories");
+    expect(query("SELECT count(*) FROM media_link_decision")).toBe("2");
+    expect(ledger()).toBe(before);
+    expect(site.mock.writes).toEqual([]);
+    expect((await Promise.all(responses)).join("")).not.toMatch(/never-expose|private-directory|machine1|mapped\/shows|test-token/);
+  });
+});
+
+test.describe("durable notifications",()=>{
+  test.use({localMedia:true});
+  test("authenticates and bounds Sonarr imports, upgrades and root requests",async({page,site})=>{
+    const uri=site.host+"/webhooks/";
+    const query=(sql:string)=>execFileSync("sqlite3",[site.db,sql],{encoding:"utf8"}).trim();
+    const send=async (route:string,key:string,data:object)=>{
+      const response=await page.request.post(uri+route,{headers:{Authorization:"Bearer "+key},data});
+      expect(await response.text()).not.toMatch(/never-expose|imported|private-directory|mock-import|mock-rescan/);
+      return response.status();
+    };
+    const event={eventType:"Download",instanceName:"fixture"};
+    const file={id:7,path:"/imported/never-expose.mkv",sourcePath:"/ignored/x.mkv"};
+    const batch={...event,episodeFiles:[file]};
+    const imported={...event,episodeFile:file,isUpgrade:true};
+    expect((await page.request.post(uri+"sonarr",{data:imported})).status()).toBe(401);
+    expect(await send("sonarr",webhookToken,imported)).toBe(401);
+    expect(await send("sonarr",sonarrToken,{eventType:"Test"})).toBe(200);
+    expect(await send("sonarr",sonarrToken,{eventType:"Grab"})).toBe(204);
+    expect(await send("sonarr",sonarrToken,{...event,instanceName:"other",episodeFile:file})).toBe(422);
+    expect(await send("sonarr",sonarrToken,{...event,episodeFiles:[file,{id:8,path:"/imported/../else.mkv"}]})).toBe(422);
+    expect(await send("sonarr",sonarrToken,{...event,episodeFiles:Array(257).fill(file)})).toBe(413);
+    expect(await send("sonarr",sonarrToken,{...event,extra:"a".repeat(524288)})).toBe(413);
+    expect(await send("rescan",sonarrToken,{root:"anime",requestId:"x"})).toBe(401);
+    expect(await send("rescan",rescanToken,{root:"anime",requestId:"x",path:"outside"})).toBe(400);
+    expect(await send("rescan",rescanToken,{root:"anime",requestId:"x".repeat(1024)})).toBe(413);
+    expect(query("SELECT count(*) FROM media_delivery")).toBe("0");
+    for(const body of [batch,imported,batch])expect(await send("sonarr",sonarrToken,body)).toBe(202);
+    expect(query("SELECT count(*) FROM media_delivery")).toBe("1");
+    await expect.poll(()=>query("SELECT count(*) FROM scan_run WHERE outcome='complete'"),{timeout:9000}).toBe("1");
+    expect(query("SELECT count(*) FROM media_target_run")).toBe("1");
+    expect(query("SELECT count(*) FROM media_location")).toBe("2");
+    await page.setViewportSize({width:320,height:740});
+    await page.goto(site.host+"/settings",{waitUntil:"networkidle"});
+    await expect(page.getByText("Sonarr",{exact:true})).toBeVisible();
+    await page.locator("summary").filter({hasText:"Sonarr"}).press("Enter");
+    await expect(page.getByText("/webhooks/sonarr",{exact:true})).toBeVisible();
+    await expect(page.getByText(/Last folder check/)).toBeVisible();
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    expect(await page.content()).not.toMatch(/never-expose|private-directory|mock-import-key|mock-rescan-key/);
+    for(let i=0;i<2;i++)expect(await send("rescan",rescanToken,{root:"anime",requestId:"x"})).toBe(202);
+    await expect.poll(()=>query("SELECT count(*) FROM media_root WHERE last_success IS NOT NULL"),{timeout:9000}).toBe("1");
+    expect(query("SELECT count(*) FROM media_delivery")).toBe("2");
+    expect(query("SELECT count(*) FROM hash_job")).toBe("0");
+    expect(site.mock.scans).toBe(0);
+  });
+});
+
+test.describe("webhook contention",()=>{
+  test.use({localMedia:true,auditMedia:true});
+  test("slow Plex sync allows durable import delivery during network waits",async({page,site})=>{
+    site.mock.holdEpisodes=true;
+    await site.button("Sync Plex").click();
+    await expect.poll(()=>Boolean(site.mock.releaseEpisodes)).toBe(true);
+    const url=site.host+"/webhooks/sonarr";
+    const options={headers:{Authorization:"Bearer "+sonarrToken},data:{eventType:"Download",instanceName:"fixture",episodeFile:{id:43,path:"/imported/"+auditFile}}};
+    try {
+      expect((await page.request.post(url,{...options,timeout:4000})).status()).toBe(202);
+      expect(execFileSync("sqlite3",[site.db,"SELECT count(*) FROM media_delivery"],{encoding:"utf8"}).trim()).toBe("1");
+      await expect.poll(()=>execFileSync("sqlite3",[site.db,"SELECT count(*) FROM scan_run WHERE outcome='complete'"],{encoding:"utf8"}).trim(),{timeout:8000}).toBe("1");
+    } finally {site.mock.releaseEpisodes!();}
+    await expect(page.getByRole("status")).toContainText("Synced 2 series");
+    expect((await page.request.post(url,options)).status()).toBe(202);
+    expect(site.mock.writes).toEqual([]);
+  });
+});
+
+test.describe("unlisted media",()=>{
+  test.use({localMedia:true,auditMedia:true,unlistedMedia:true});
+  test("reviews unlisted videos before hashing and keeps decisions private",async({page,site})=>{
+    const query=(sql:string)=>execFileSync("sqlite3",["-cmd",".timeout 5000",site.db,sql],{encoding:"utf8"}).trim();
+    const responses:Promise<string>[]=[];
+    page.on("response",r=>{if(r.url().includes("/api/"))responses.push(r.text().catch(()=>""));});
+    site.mock.auditParts=true;
+    await page.goto(site.host+"/settings",{waitUntil:"networkidle"});
+    const section=page.locator("section").filter({hasText:"Local media"});
+    const press=(name:string)=>section.getByRole("button",{name,exact:true}).press("Enter");
+    await press("Scan now");
+    await expect(section).toContainText("11 videos");
+    query("UPDATE file_observation SET observed_at=observed_at-120");
+    await press("Scan now");
+    await expect.poll(()=>query("SELECT count(*) FROM media_location WHERE presence='present' AND kind='video'")).toBe("11");
+    await press("Open file audit");
+    await press("Compare with Plex");
+    await expect(section.getByRole("button",{name:"Review unlisted"})).toBeVisible();
+    const scans=site.mock.scans;
+    await press("Review unlisted");
+    const panel=page.getByRole("region",{name:"Unlisted media"});
+    await expect(panel).toContainText("10 videos");
+    await press("Next unlisted");
+    await expect(panel).toContainText("Page 2");
+    await panel.getByLabel("Filter unlisted").selectOption("special");
+    await expect(panel).toContainText("Possible special");
+    await expect(panel).toContainText("OVA");
+    await page.setViewportSize({width:320,height:740});
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    await panel.getByRole("combobox",{name:"Category"}).selectOption("extra",{timeout:4000});
+    await press("Save category");
+    await expect(panel).toContainText("1 reviewed");
+    await page.reload({waitUntil:"networkidle"});
+    await press("Open file audit");
+    await press("Review unlisted");
+    await panel.getByLabel("Filter unlisted").selectOption("reviewed");
+    await expect(panel).toContainText("Reviewed as extra");
+    await press("Clear review");
+    await expect(panel).toContainText("0 reviewed");
+    expect(site.mock.scans).toBe(scans);
+    expect(site.mock.writes).toEqual([]);
+    expect(query("SELECT count(*) FROM unlisted_review")).toBe("2");
+    for(const table of ["media_probe","hash_job","media_content","media_link_decision","story_episode"]){
+      expect(query("SELECT count(*) FROM "+table)).toBe("0");
+    }
+    expect((await Promise.all(responses)).join("")).not.toMatch(/hidden-name|never-expose|private-directory|mapped\/shows|test-token/);
+  });
 });

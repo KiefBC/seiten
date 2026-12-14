@@ -145,6 +145,238 @@ pub struct Job {
 pub struct Settings {
     pub plex_configured: bool,
     pub webhook_enabled: bool,
+    pub sonarr_enabled: bool,
+    pub rescan_enabled: bool,
     pub home_ttl_seconds: u64,
     pub tag_ttl_seconds: u64,
+}
+
+/// Only safe aggregate counts and the administrator's short root identifier
+/// cross the server boundary. Pending files are included in the path counts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sea_orm::FromQueryResult))]
+pub struct RootStatus {
+    pub id: String,
+    pub state: String,
+    pub last_success: Option<i64>,
+    pub last_folder_check: Option<i64>,
+    pub change_queue: i64,
+    pub change_errors: i64,
+    pub videos: i64,
+    pub subtitles: i64,
+    pub bytes: i64,
+    pub pending: i64,
+    pub suspect: i64,
+    pub missing: i64,
+    pub discovered: i64,
+    pub probing: bool,
+    pub analyzed: i64,
+    pub probe_queue: i64,
+    pub probe_errors: i64,
+    pub hashing: bool,
+    pub ed2k: bool,
+    pub settled: i64,
+    pub settled_bytes: i64,
+    pub verified: i64,
+    pub verified_bytes: i64,
+    pub distinct_content: i64,
+    pub compatible: i64,
+    pub hash_queue: i64,
+    pub hash_bytes: i64,
+    pub hash_paused: i64,
+    pub hash_errors: i64,
+    pub hash_conflicts: i64,
+    pub hash_retries: i64,
+    pub reading_bytes: i64,
+    pub bytes_per_second: i64,
+    pub due_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sea_orm::FromQueryResult))]
+pub struct MediaTrack {
+    pub stream_index: i64,
+    pub kind: String,
+    pub codec: Option<String>,
+    pub codec_profile: Option<String>,
+    pub width: Option<i64>,
+    pub height: Option<i64>,
+    pub pixel_format: Option<String>,
+    pub bit_depth: Option<i64>,
+    pub depth_inferred: Option<bool>,
+    pub primaries: Option<String>,
+    pub transfer: Option<String>,
+    pub matrix: Option<String>,
+    pub hdr_metadata: Option<String>,
+    pub channels: Option<i64>,
+    pub layout: Option<String>,
+    pub language_tag: Option<String>,
+    pub language: Option<String>,
+    pub is_default: Option<bool>,
+    pub forced: Option<bool>,
+    pub commentary: Option<bool>,
+    pub title_hint: Option<String>,
+}
+
+pub const MEDIA_PAGE: u32 = 8;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MediaDetails {
+    pub label: String,
+    pub container: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub size: i64,
+    pub issue: Option<String>,
+    pub tracks: Vec<MediaTrack>,
+    pub sidecars: i64,
+    pub ambiguous: i64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum HashAction {
+    Start,
+    Force,
+    Pause,
+    Resume,
+    Retry,
+    Cancel,
+}
+
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuditFilter {
+    #[default]
+    All,
+    Reported,
+    Reviewed,
+    Conflict,
+    Ambiguous,
+    Incomplete,
+    Unlinked,
+    Stale,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum LinkAction {
+    Accept(i64),
+    Reject(i64),
+    Assign(Vec<String>),
+    Undo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Review {
+    pub content: String,
+    pub token: String,
+    pub action: LinkAction,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MediaAudit {
+    pub configured: bool,
+    pub checked_at: Option<i64>,
+    pub unavailable: bool,
+    pub locations: usize,
+    pub unique: usize,
+    pub denominator: usize,
+    pub reported: usize,
+    pub reviewed: usize,
+    pub unlinked: usize,
+    pub incomplete: usize,
+    pub alternate_versions: usize,
+    pub editions: usize,
+    pub repeated: usize,
+    pub unsupported: usize,
+    pub unmatched: usize,
+    pub ambiguous: usize,
+    pub conflicts: usize,
+    pub stale: usize,
+    pub total: usize,
+    pub rows: Vec<AuditRow>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AuditRow {
+    pub id: String,
+    pub token: String,
+    pub copies: usize,
+    pub locations: Vec<String>,
+    pub bytes: i64,
+    pub status: AuditFilter,
+    pub decision: String,
+    pub reviewed_stories: Vec<String>,
+    pub options: Vec<AuditOption>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditOption {
+    pub ordinal: i64,
+    pub label: String,
+    pub stories: Vec<String>,
+    pub part: i64,
+    pub parts: i64,
+    pub eligible: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UnlistedKind {
+    Episode,
+    Special,
+    Extra,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnlistedFilter {
+    All,
+    Pending,
+    Reviewed,
+    Kind(UnlistedKind),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnlistedReview {
+    pub location: String,
+    pub token: String,
+    pub category: Option<UnlistedKind>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnlistedRow {
+    pub location: String,
+    pub token: String,
+    pub label: String,
+    pub show_hint: Option<String>,
+    pub bytes: i64,
+    pub suggestion: UnlistedKind,
+    pub reason: String,
+    pub category: Option<UnlistedKind>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+pub struct UnlistedPage {
+    pub current: bool,
+    pub total: usize,
+    pub reviewed: usize,
+    pub bytes: i64,
+    pub held: i64,
+    pub unresolved: i64,
+    pub page: u32,
+    pub matches: usize,
+    pub rows: Vec<UnlistedRow>,
+}
+
+impl UnlistedKind {
+    pub const ALL: [Self; 4] = [Self::Episode, Self::Special, Self::Extra, Self::Unknown];
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Episode => "episode",
+            Self::Special => "special",
+            Self::Extra => "extra",
+            Self::Unknown => "unknown",
+        }
+    }
+    pub fn parse(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.code() == code)
+    }
 }

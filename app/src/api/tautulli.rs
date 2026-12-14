@@ -1,84 +1,110 @@
-//! A dedicated Recently Added endpoint. Plex remains the source of truth,
-//! so notification payloads never need to contain library or viewing data.
+//! Tautulli sends a wake-up only. Ignore paths, root selectors and hash requests.
+use super::{discovery, library, plex::Plex, scanner::changes};
+use crate::AppState;
 use axum::{
-    http::{header::AUTHORIZATION, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode},
     routing::{post, MethodRouter},
 };
-use std::time::Duration;
-use subtle::ConstantTimeEq;
-use tokio::sync::mpsc::{self, error::TrySendError};
-
-use super::{discovery, library, plex::Plex};
-use crate::AppState;
+use sea_orm::{ConnectionTrait, DbBackend, DbErr, Statement};
+use std::{sync::Arc, time::Duration};
+use tokio::sync::Notify;
 
 pub(super) fn token() -> Option<String> {
-    std::env::var("TAUTULLI_WEBHOOK_TOKEN")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
+    changes::secret("TAUTULLI_WEBHOOK_TOKEN")
 }
 
 pub fn route(state: AppState) -> MethodRouter<AppState> {
-    let Some(secret) = token().filter(|_| state.settings.plex_configured) else {
+    let Some(secret) = token().filter(|_| state.settings.webhook_enabled) else {
         return post(|| async { StatusCode::NOT_FOUND });
     };
-    let (sender, mut pending) = mpsc::channel(1);
-    tokio::spawn(async move {
-        while pending.recv().await.is_some() {
-            // Group episode bursts and keep one follow-up if more arrive mid-sync.
-            tokio::time::sleep(Duration::from_secs(3)).await;
-            let permit = state.writer.lock().await;
-            let _ = pending.try_recv();
-            let Ok(plex) = Plex::configured(&state.http) else {
-                continue;
-            };
-            library::begin_sync(&state).await;
-            let success = library::run_sync(state.clone(), plex).await;
-            drop(permit);
-            if success {
-                discovery::refresh_home(&state).await;
-            }
-        }
-    });
+    let wake = Arc::new(Notify::new());
+    let plex = state.settings.plex_configured;
+    if plex {
+        tokio::spawn(worker(state.clone(), wake.clone()));
+    }
     post(move |headers: HeaderMap| {
-        let status = enqueue(&headers, &secret, &sender);
-        async move { status }
+        let allowed = changes::authorized(&headers, &secret);
+        let state = state.clone();
+        let wake = wake.clone();
+        async move {
+            if !allowed {
+                return StatusCode::UNAUTHORIZED;
+            }
+            let status = changes::tautulli(&state, plex).await;
+            if plex && status == StatusCode::ACCEPTED {
+                wake.notify_one();
+            }
+            status
+        }
     })
 }
 
-fn enqueue(headers: &HeaderMap, secret: &str, sender: &mpsc::Sender<()>) -> StatusCode {
-    let authorized = headers
-        .get(AUTHORIZATION)
-        .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "))
-        .is_some_and(|v| bool::from(v.ct_eq(secret.as_bytes())));
-    if !authorized {
-        return StatusCode::UNAUTHORIZED;
-    }
-    match sender.try_send(()) {
-        Ok(()) | Err(TrySendError::Full(())) => StatusCode::ACCEPTED,
-        Err(TrySendError::Closed(())) => StatusCode::SERVICE_UNAVAILABLE,
+async fn worker(state: AppState, wake: Arc<Notify>) {
+    loop {
+        match refresh(&state).await {
+            Ok(None) => wake.notified().await,
+            Ok(Some(0)) => continue,
+            result => tokio::select! {
+                _=wake.notified()=>{},
+                _=tokio::time::sleep(Duration::from_secs(result.ok().flatten().unwrap_or(30)))=>{}
+            },
+        }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_authorized_requests_queue_one_pending_sync() {
-        let (sender, mut pending) = mpsc::channel(1);
-        let mut headers = HeaderMap::new();
-        let send = |h: &HeaderMap| enqueue(h, "example", &sender);
-        assert_eq!(send(&headers), StatusCode::UNAUTHORIZED);
-        headers.insert(AUTHORIZATION, "Bearer invalid".parse().unwrap());
-        assert_eq!(send(&headers), StatusCode::UNAUTHORIZED);
-        assert!(pending.try_recv().is_err());
-        headers.insert(AUTHORIZATION, "Bearer example".parse().unwrap());
-        assert_eq!(send(&headers), StatusCode::ACCEPTED);
-        assert_eq!(send(&headers), StatusCode::ACCEPTED);
-        assert!(pending.try_recv().is_ok());
-        assert!(pending.try_recv().is_err());
-        drop(pending);
-        assert_eq!(send(&headers), StatusCode::SERVICE_UNAVAILABLE);
+async fn refresh(state: &AppState) -> Result<Option<u64>, DbErr> {
+    let Some(signal) = state
+        .db
+        .query_one_raw(Statement::from_string(
+            DbBackend::Sqlite,
+            "SELECT due_at,attempts FROM media_signal WHERE singleton=1",
+        ))
+        .await?
+    else {
+        return Ok(None);
+    };
+    let due: i64 = signal.try_get_by_index(0)?;
+    let delay = due.saturating_sub(chrono::Utc::now().timestamp());
+    if delay > 0 {
+        return Ok(Some(delay.min(3600) as u64));
     }
+    let permit = state.library_gate.lock().await;
+    let Ok(plex) = Plex::configured(&state.http) else {
+        return Ok(Some(60));
+    };
+    {
+        let _writer = state.writer.lock().await;
+        state
+            .db
+            .execute_unprepared("UPDATE media_signal SET running=1 WHERE singleton=1")
+            .await?;
+    }
+    library::begin_sync(state).await;
+    let success = library::run_sync(state.clone(), plex).await;
+    // A crash replays this signal. A newer delivery clears running while
+    // network work is in progress and must survive this completion.
+    let writer = state.writer.lock().await;
+    let attempts: i64 = signal.try_get_by_index(1)?;
+    if success || attempts >= 8 {
+        state
+            .db
+            .execute_unprepared("DELETE FROM media_signal WHERE singleton=1 AND running=1")
+            .await?;
+    } else {
+        let retry = chrono::Utc::now().timestamp() + (30_i64 << attempts).min(3600);
+        state
+            .db
+            .execute_raw(Statement::from_sql_and_values(
+                DbBackend::Sqlite,
+                "UPDATE media_signal SET due_at=?, running=0, attempts=attempts+1 WHERE singleton=1 AND running=1",
+                [retry.into()],
+            ))
+            .await?;
+    }
+    drop(writer);
+    drop(permit);
+    if success {
+        discovery::refresh_home(state).await;
+    }
+    Ok(Some(0))
 }

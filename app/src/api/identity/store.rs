@@ -20,7 +20,7 @@ async fn id(tx: &DatabaseTransaction, stmt: Statement) -> Result<String, DbErr> 
 }
 
 // Keep every statement below SQLite's historical 999-variable limit.
-async fn insert<const N: usize>(
+pub(in crate::api) async fn insert<const N: usize>(
     tx: &DatabaseTransaction,
     table: &str,
     rows: Vec<[Value; N]>,

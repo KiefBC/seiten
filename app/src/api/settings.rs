@@ -1,14 +1,21 @@
-use super::{plex::Plex, tautulli};
+use super::{
+    plex::Plex,
+    scanner::{changes::Source, Scanner},
+    tautulli,
+};
 use crate::Settings;
 
 impl Settings {
-    pub(crate) fn from_env(http: &reqwest::Client) -> Self {
+    pub(crate) fn from_env(http: &reqwest::Client, scanner: &Scanner) -> Self {
         let plex_configured = Plex::configured(http).is_ok();
         let ttl = std::env::var("RECOMMENDATION_TTL_SECONDS").unwrap_or_default();
         let (home_ttl_seconds, tag_ttl_seconds) = cache_times(&ttl);
         Self {
             plex_configured,
-            webhook_enabled: plex_configured && tautulli::token().is_some(),
+            sonarr_enabled: Source::Sonarr.configured(scanner).is_some(),
+            rescan_enabled: Source::Rescan.configured(scanner).is_some(),
+            webhook_enabled: (plex_configured || scanner.receives_notifications())
+                && tautulli::token().is_some(),
             home_ttl_seconds,
             tag_ttl_seconds,
         }

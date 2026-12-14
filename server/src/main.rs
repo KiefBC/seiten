@@ -1,3 +1,6 @@
+// Leptos generates deeply nested view futures for the server release build.
+#![recursion_limit = "256"]
+
 use app::{api::anidb::normalize_title, *};
 use axum::{
     extract::Request,
@@ -79,9 +82,13 @@ async fn main() {
     let addr = conf.leptos_options.site_addr;
     let leptos_options = conf.leptos_options;
     let app_state = AppState::new(leptos_options.clone(), db, refresh);
+    api::scanner::start(&app_state).await;
     let routes = generate_route_list(App);
 
+    use api::scanner::changes::{route, Source};
     let app = Router::new()
+        .route("/webhooks/sonarr", route(app_state.clone(), Source::Sonarr))
+        .route("/webhooks/rescan", route(app_state.clone(), Source::Rescan))
         .route("/posters/{key}", axum::routing::get(api::plex::poster))
         .route(
             "/webhooks/tautulli/recently-added",

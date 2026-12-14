@@ -12,7 +12,13 @@ pub const SEASON_GUIDES: &str = include_str!("003_season_guides.sql");
 pub const EPISODE_REVIEWS: &str = include_str!("004_episode_reviews.sql");
 pub const EPISODE_BINDINGS: &str = include_str!("005_episode_binding.sql");
 pub const SPECIAL_BINDINGS: &str = include_str!("006_special_bindings.sql");
-pub const LATEST: i64 = 6;
+pub const MEDIA: &str = include_str!("007_media.sql");
+pub const PROBES: &str = include_str!("008_probes.sql");
+pub const CONTENT: &str = include_str!("009_content.sql");
+pub const EVIDENCE: &str = include_str!("010_evidence.sql");
+pub const NOTIFICATIONS: &str = include_str!("011_notifications.sql");
+pub const UNLISTED: &str = include_str!("012_unlisted.sql");
+pub const LATEST: i64 = 12;
 
 fn sql(text: &str) -> Statement {
     Statement::from_string(DbBackend::Sqlite, text)
@@ -95,6 +101,33 @@ async fn verify(db: &DatabaseConnection, path: &Path) -> Result<(), DbErr> {
         "episode_review",
         "episode_binding",
         "classification_claim",
+        "media_root",
+        "scan_run",
+        "scan_stage",
+        "media_location",
+        "file_observation",
+        "media_job",
+        "media_probe",
+        "media_stream",
+        "sidecar_link",
+        "media_content",
+        "media_digest",
+        "observation_content",
+        "hash_job",
+        "media_delivery",
+        "media_change",
+        "media_target_run",
+        "media_signal",
+        "media_audit",
+        "media_source_ref",
+        "media_source_anchor",
+        "media_claim",
+        "media_link_decision",
+        "media_link_part",
+        "current_media_link",
+        "unlisted_comparison",
+        "unlisted_candidate",
+        "unlisted_review",
     ] {
         let exists = db
             .query_one_raw(Statement::from_sql_and_values(

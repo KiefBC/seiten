@@ -16,8 +16,13 @@ services:
       ANIDB_CLIENT_VERSION: ${ANIDB_CLIENT_VERSION:-1}
       RECOMMENDATION_TTL_SECONDS: ${RECOMMENDATION_TTL_SECONDS:-}
       TAUTULLI_WEBHOOK_TOKEN: ${TAUTULLI_WEBHOOK_TOKEN:-}
+      SONARR_WEBHOOK_TOKEN: ${SONARR_WEBHOOK_TOKEN:-}
+      SEITEN_RESCAN_TOKEN: ${SEITEN_RESCAN_TOKEN:-}
+      SEITEN_MEDIA_ROOTS: ${SEITEN_MEDIA_ROOTS:-}
     volumes:
       - seiten-data:/data
+      # Optional media bind mount. Set SEITEN_MEDIA_ROOTS to the container path.
+      # - ./library:/library:ro
 
 volumes:
   seiten-data:

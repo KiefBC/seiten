@@ -25,7 +25,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM debian:trixie-slim
 RUN --mount=type=tmpfs,target=/var/lib/apt/lists \
-    apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg util-linux \
     && install -d -o 10001 -g 10001 /data
 WORKDIR /app
 COPY --from=builder /server ./server
