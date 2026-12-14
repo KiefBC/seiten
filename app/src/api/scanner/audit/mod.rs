@@ -188,6 +188,11 @@ fn bind(part: provider::Part, paths: &paths::Matcher<'_>, episodes: &Ledger) -> 
                 || part.position != (s.season, s.number)
                 || ids.iter().any(|(prefix, id)| {
                     id.as_ref().is_some_and(|id| {
+                        if *prefix == "tvdb://"
+                            && part.reviewed_tvdb.is_some_and(|v| v.to_string() == *id)
+                        {
+                            return false;
+                        }
                         let mut claims = part.guids.iter().filter_map(|g| g.strip_prefix(prefix));
                         claims.next() != Some(id.as_str()) || claims.next().is_some()
                     })

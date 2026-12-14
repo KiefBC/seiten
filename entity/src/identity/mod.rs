@@ -18,7 +18,8 @@ pub const CONTENT: &str = include_str!("009_content.sql");
 pub const EVIDENCE: &str = include_str!("010_evidence.sql");
 pub const NOTIFICATIONS: &str = include_str!("011_notifications.sql");
 pub const UNLISTED: &str = include_str!("012_unlisted.sql");
-pub const LATEST: i64 = 12;
+pub const LABELS: &str = include_str!("013_episode_labels.sql");
+pub const LATEST: i64 = 13;
 
 fn sql(text: &str) -> Statement {
     Statement::from_string(DbBackend::Sqlite, text)

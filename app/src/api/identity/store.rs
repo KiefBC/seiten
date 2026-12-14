@@ -404,7 +404,7 @@ impl Prior {
             (
                 Some(a),
                 Decision::Confirmed {
-                    reason: "plex_episode_guid",
+                    reason: "plex_episode_guid" | "reviewed_file_title",
                     story: b,
                 },
             ) => {
@@ -420,7 +420,10 @@ impl Prior {
             ) => {
                 a != b
                     && self.reason != "season_guide"
-                    && self.prior_reason.as_deref() != Some("plex_episode_guid")
+                    && !matches!(
+                        self.prior_reason.as_deref(),
+                        Some("plex_episode_guid" | "reviewed_file_title")
+                    )
             }
             (Some(a), Decision::Season { story, rule }) => {
                 a != story && self.rule_id.as_ref() == Some(rule)

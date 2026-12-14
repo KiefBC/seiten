@@ -228,6 +228,8 @@ pub(super) async fn targets(
 
 #[derive(Default)]
 pub(in crate::api) struct Links {
+    pub(super) labels: super::labels::Labels,
+    pub(super) supplemental: super::supplemental::Coverage,
     pub guides: Vec<SeasonGuide>,
     pub reviews: Vec<crate::EpisodeReview>,
     pub(super) one_piece: bool,
@@ -236,17 +238,31 @@ pub(in crate::api) struct Links {
 }
 
 impl Links {
+    pub fn evidence_current(&self, live: &[Item]) -> bool {
+        self.supplemental.current(live) && self.labels.current(live)
+    }
+
     pub fn episode_order(&self) -> Option<String> {
         self.kai.map(|order| order.label().to_owned())
     }
 
     pub fn classify(&self, items: &[Item], primary: &[Episode]) -> Vec<Episode> {
+        let mut episodes = self.automatic(items, primary);
+        self.labels.apply(items, &mut episodes);
+        episodes
+    }
+
+    fn automatic(&self, items: &[Item], primary: &[Episode]) -> Vec<Episode> {
         if self.kai.is_none()
             && !self.one_piece
             && self.guides.is_empty()
             && self.confirmed.is_empty()
         {
-            return matching::classify(items, primary);
+            let mut episodes = matching::classify(items, primary);
+            if primary.is_empty() && self.reviews.is_empty() {
+                self.supplemental.classify(items, &mut episodes);
+            }
+            return episodes;
         }
         let mut rows = matching::classify_except(items, primary, |s| {
             self.guides.iter().any(|g| g.season == s)
@@ -283,6 +299,12 @@ pub(super) async fn load_with(
     scoped(db, catalog, None).await
 }
 
+pub(in crate::api) async fn supplemental_count(db: &impl ConnectionTrait) -> Result<usize, DbErr> {
+    let mut shows = HashMap::new();
+    super::supplemental::load(db, &mut shows, None).await?;
+    Ok(shows.len())
+}
+
 pub(in crate::api) async fn for_show(db: &impl ConnectionTrait, id: &str) -> Result<Links, DbErr> {
     Ok(scoped(db, super::automatic::active().as_deref(), Some(id))
         .await?
@@ -316,6 +338,8 @@ async fn scoped(
             });
     }
     super::reviews::load(db, &mut shows, catalog, only).await?;
+    super::supplemental::load(db, &mut shows, only).await?;
+    super::labels::load(db, &mut shows, only).await?;
     if shows.is_empty() {
         return Ok(shows);
     }

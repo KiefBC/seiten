@@ -76,6 +76,9 @@ pub async fn library(state: &AppState) -> Result<Library> {
             slug: Some(guide.slug.clone()),
             total: list.len(),
             eligible: eligible_count(&list),
+            pending_labels: 0,
+            manual_labels: 0,
+            unknown_labels: 0,
             plex: false,
             tags: Vec::new(),
         });
@@ -93,7 +96,8 @@ pub async fn library(state: &AppState) -> Result<Library> {
             .and_then(|s| saved.get(s))
             .map(Vec::as_slice)
             .unwrap_or_default();
-        let count = eligible_count(&routes.classify(&items, primary));
+        let classified = routes.classify(&items, primary);
+        let count = eligible_count(&classified);
         let suggestion = seasons::suggestion(
             &row,
             &items,
@@ -116,6 +120,22 @@ pub async fn library(state: &AppState) -> Result<Library> {
             slug: row.slug,
             total: items.len(),
             eligible: count,
+            pending_labels: classified
+                .iter()
+                .filter_map(|e| e.label_review.as_ref())
+                .filter(|r| r.pending())
+                .count(),
+            manual_labels: classified
+                .iter()
+                .filter_map(|e| e.label_review.as_ref())
+                .filter(|r| r.manual.is_some() && !r.stale)
+                .count(),
+            unknown_labels: classified
+                .iter()
+                .filter(|e| {
+                    e.season.is_some_and(|s| s > 0) && e.kind == crate::EpisodeType::Unknown
+                })
+                .count(),
             plex: true,
             tags: discovery::Metadata::read(row.discovery.as_deref()).display_tags(),
         });
@@ -510,8 +530,12 @@ async fn sync(state: &AppState, plex: Plex) -> Result<String> {
     }
     super::identity::sync_library(&tx, &machine, &sections).await?;
     identifiers.apply(&tx).await?;
+    let supplemental = super::identity::seasons::supplemental_count(&tx).await?;
     tx.commit().await?;
-    let mut message = format!("Synced {total} series · {matched} matched to guides.");
+    let mut message = format!("Synced {total} series · {matched} matched to AnimeFillerList.");
+    if supplemental > 0 {
+        message.push_str(&format!(" {supplemental} more with supplemental guides."));
+    }
     if total == 0 {
         message.push_str(" Check your Plex library selection.");
     }
@@ -556,6 +580,11 @@ pub async fn create_collection(state: &AppState, id: &str) -> Result<String> {
     let guide = episodes(&tx, row.slug.as_deref()).await?;
     let routes = seasons::for_show(&tx, id).await?;
     tx.commit().await?;
+    if !routes.evidence_current(&live) {
+        return Err(Error(
+            "Plex episode identifiers changed. Sync your library first.",
+        ));
+    }
     let classified = routes.classify(&items, &guide);
     let keys: Vec<_> = items
         .iter()
@@ -657,6 +686,28 @@ pub async fn link_anidb(state: &AppState, id: &str, slug: &str, aid: i32) -> Res
     Ok(format!("Linked the guide to AniDB {aid}."))
 }
 
+pub async fn set_label(state: &AppState, id: &str, token: &str, choice: &str) -> Result<String> {
+    let _guard = state.library_gate.try_lock().map_err(|_| BUSY)?;
+    let _writer = state.writer.lock().await;
+    let tx = state.db.begin().await?;
+    let show = plex_show::Entity::find_by_id(id)
+        .one(&tx)
+        .await?
+        .ok_or(REMOVED)?;
+    let items = inventory(&show)?;
+    let guide = episodes(&tx, show.slug.as_deref()).await?;
+    let routes = seasons::for_show(&tx, id).await?;
+    let classified = routes.classify(&items, &guide);
+    super::identity::labels::save(&tx, &routes, &items, &classified, token, choice).await?;
+    tx.commit().await?;
+    Ok(if choice == "Reset" {
+        "Label reset. Automatic classification restored."
+    } else {
+        "Label saved. Existing Plex collections are unchanged."
+    }
+    .into())
+}
+
 pub async fn review_episodes(
     state: &AppState,
     id: &str,
@@ -690,6 +741,8 @@ fn collection_includes_mixed_and_excludes_specials_regardless_of_label() {
         season: Some(0),
         number: Some(39),
         plex_identified: false,
+        classification_source: None,
+        label_review: None,
         anidb_hint: None,
         absolute: Some(590),
         title: "Crossover".into(),

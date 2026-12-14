@@ -92,6 +92,8 @@ pub(super) struct Item {
     // Never persist Plex's full file paths, resource keys or stream URLs.
     #[serde(rename = "Media", default, skip_serializing)]
     pub media: Value,
+    #[serde(skip)]
+    pub reviewed_tvdb: Option<u32>,
     #[serde(default, skip_serializing)]
     pub edition_title: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -99,6 +101,11 @@ pub(super) struct Item {
 }
 
 impl Item {
+    pub(super) fn prepare_media(&mut self) {
+        self.reviewed_tvdb = super::identity::file_titles::identify(self);
+        self.files = media_files(&self.media.take());
+    }
+
     fn is_episode_collection(&self) -> bool {
         self.subtype.as_deref().is_none_or(|t| t == "episode")
             && (self.smart.is_null() || self.smart == false || self.smart == 0 || self.smart == "0")
@@ -460,7 +467,7 @@ impl Plex {
     pub async fn episodes(&self, id: &str, section: &str) -> Result<Vec<Item>> {
         let mut items = self.episode_parts(id, section).await?;
         for episode in &mut items {
-            episode.files = media_files(&episode.media.take());
+            episode.prepare_media();
         }
         items.sort_by_key(|e| (e.parent_index, e.index));
         Ok(items)

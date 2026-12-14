@@ -1,4 +1,4 @@
-//! Direct public episode IDs reported by Plex. These never supply an
+//! Direct Plex IDs and separately reviewed filename matches. These never supply an
 //! anime-provider position, an absolute number or a classification.
 use super::{store::sql, write_show, Item};
 use chrono::NaiveDate;
@@ -13,7 +13,7 @@ struct Evidence {
     season: i32,
     number: i32,
     title: String,
-    date: NaiveDate,
+    date: Option<NaiveDate>,
 }
 
 #[derive(Default)]
@@ -43,7 +43,10 @@ struct Source {
 impl Snapshot {
     pub(in crate::api) fn observe(&mut self, show: &str, items: &[Item]) {
         for item in items {
-            let mut tvdb = None;
+            let mut tvdb = item.reviewed_tvdb.map(|id| id.to_string());
+            if let Some(id) = &tvdb {
+                *self.claims.entry(format!("tvdb://{id}")).or_default() += 1;
+            }
             let mut tmdb = None;
             let mut valid = true;
             for guid in &item.guids {
@@ -68,7 +71,7 @@ impl Snapshot {
                     valid = false;
                 }
             }
-            let (Some(tvdb), Some(season), Some(number), Some(date)) = (
+            let (Some(tvdb), Some(season), Some(number), date) = (
                 tvdb,
                 item.parent_index,
                 item.index,
@@ -77,6 +80,7 @@ impl Snapshot {
                 continue;
             };
             if valid
+                && (date.is_some() || item.reviewed_tvdb.is_some())
                 && season >= 0
                 && number > 0
                 && !item.title.trim().is_empty()
@@ -97,6 +101,19 @@ impl Snapshot {
         }
     }
 
+    /// Check an individual show's live export against the same uniqueness
+    /// rules as sync, including a second episode claiming a previously unique ID.
+    pub(super) fn matches(&self, key: &str, tvdb: &str, tmdb: Option<&str>) -> bool {
+        self.items
+            .get(&(String::new(), key.to_owned()))
+            .is_some_and(|e| {
+                e.tvdb == tvdb
+                    && e.tmdb.as_deref() == tmdb
+                    && self.claims.get(&format!("tvdb://{tvdb}")) == Some(&1)
+                    && tmdb.is_none_or(|id| self.claims.get(&format!("tmdb://{id}")) == Some(&1))
+            })
+    }
+
     // Called only after the full inventory has been validated and published,
     // inside the same writer transaction. Count collisions across all shows.
     pub(in crate::api) async fn apply(&self, tx: &DatabaseTransaction) -> Result<(), DbErr> {
@@ -113,7 +130,7 @@ impl Snapshot {
             JOIN identity_decision d ON d.id=i.decision_id
             LEFT JOIN episode_binding b ON b.source_episode_id=s.id
             WHERE d.origin='import' AND (b.tvdb IS NOT NULL OR (d.state='candidate' AND (
-                (p.kind='regular' AND d.reason='insufficient_evidence') OR
+                (p.kind='regular' AND d.reason IN ('insufficient_evidence','missing_date')) OR
                 (p.kind='special' AND p.season_key='0' AND d.reason='special'))))";
         let shows: HashMap<_, _> = plex_show::Entity::find()
             .all(tx)
@@ -130,7 +147,11 @@ impl Snapshot {
                 e.season == s.season
                     && e.number == s.number
                     && e.title == s.title
-                    && Some(e.date) == s.airdate
+                    && e.date == s.airdate
+                    && (e.date.is_some()
+                        || (super::file_titles::edition(&show.title, show.year)
+                            && show.slug.is_none()
+                            && !show.pinned))
                     && self.claims.get(&format!("tvdb://{}", e.tvdb)) == Some(&1)
                     && e.tmdb
                         .as_ref()

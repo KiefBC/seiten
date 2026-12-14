@@ -4,6 +4,8 @@ mod settings;
 pub use settings::SettingsPage;
 mod tags;
 use tags::{TagPage, TagPicker, Tags};
+mod labels;
+use labels::{LabelEditor, LabelIndex, ReviewAlert};
 mod details;
 use details::{Detail, EpisodeRow};
 mod calendar;
@@ -181,6 +183,23 @@ impl Controls {
         });
     }
 
+    fn label(self, id: String, token: String, choice: String) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        self.message("Checking episode evidence…".into(), false);
+        spawn_local(async move {
+            match set_episode_label(id, token, choice).await {
+                Ok(text) => {
+                    self.message(text, false);
+                    self.reload().await;
+                }
+                Err(e) => self.fail(e),
+            }
+        });
+    }
+
     fn review(self, id: String, tokens: Vec<String>, approve: bool) {
         self.busy.set(true);
         self.message("Checking episode matches…".into(), false);
@@ -336,6 +355,9 @@ fn Dashboard(initial: Library) -> impl IntoView {
                 <Icon name="server" />
             </button>
         </SiteHeader>
+        {move || (selected.get().is_none() && !guides.get() && !calendar.get()).then(|| {
+            ui.data.with(|data|view!{ <ReviewAlert shows=&data.shows /> }.into_any())
+        })}
         <Show when=move || ui.setup.get()>
             <div class="setup wrap">
                 <button
@@ -489,6 +511,7 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
             </div>
         </div>
         <div class="wrap content">
+            {(!guides).then(|| view!{ <LabelIndex shows=shows /> })}
             {(total > 0)
                 .then(move || {
                     view! {
@@ -694,8 +717,10 @@ fn Card(show: Summary) -> impl IntoView {
                     {format!("{} eps", show.total)}" · "
                     <span class:canon=(show.eligible
                         > 0)>
-                        {if show.slug.is_none() {
-                            "Unmatched".into()
+                        {if show.pending_labels>0 {
+                            format!("{} to review",show.pending_labels)
+                        } else if show.slug.is_none() && show.eligible == 0 {
+                            "No eligible episodes".into()
                         } else {
                             format!("{} eligible", show.eligible)
                         }}
@@ -759,7 +784,7 @@ fn SyncButton() -> impl IntoView {
 }
 
 #[component]
-fn EpisodeList(items: Vec<Episode>, plex: bool) -> impl IntoView {
+fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl IntoView {
     use EpisodeType::*;
     let unknown = items
         .iter()
@@ -774,25 +799,42 @@ fn EpisodeList(items: Vec<Episode>, plex: bool) -> impl IntoView {
     enum Filter {
         All,
         Collection,
+        Pending,
+        Manual,
         Kind(EpisodeType),
     }
     impl Filter {
         fn includes(self, e: &Episode) -> bool {
             match self {
                 Self::All => true,
+                Self::Pending => e.label_review.as_ref().is_some_and(LabelReview::pending),
+                Self::Manual => e
+                    .label_review
+                    .as_ref()
+                    .is_some_and(|r| r.manual.is_some() && !r.stale),
                 Self::Collection => e.kind.collection_eligible(e.season),
                 Self::Kind(kind) => kind == e.kind.group(),
             }
         }
     }
     use Filter::*;
-    let initial = if items.iter().any(|e| Collection.includes(e)) {
+    let pending = items.iter().filter(|e| Pending.includes(e)).count();
+    let edited = items.iter().any(|e| Manual.includes(e));
+    let query = use_query_map();
+    let mode = query.with_untracked(|q| q.get("labels"));
+    let initial = if mode.as_deref() == Some("manual") && edited {
+        Manual
+    } else if mode.as_deref() == Some("unknown") && unknown > 0 {
+        Kind(Unknown)
+    } else if pending > 0 {
+        Pending
+    } else if items.iter().any(|e| Collection.includes(e)) {
         Collection
     } else {
         All
     };
     let filter = RwSignal::new(initial);
-    let filters = [
+    let mut filters = vec![
         All,
         Collection,
         Kind(Canon),
@@ -800,7 +842,16 @@ fn EpisodeList(items: Vec<Episode>, plex: bool) -> impl IntoView {
         Kind(Filler),
         Kind(Unknown),
     ];
-    let counts = filters.map(|kind| items.iter().filter(|e| kind.includes(e)).count());
+    if pending > 0 {
+        filters.push(Pending);
+    }
+    if edited {
+        filters.push(Manual);
+    }
+    let counts = filters
+        .iter()
+        .map(|kind| items.iter().filter(|e| kind.includes(e)).count())
+        .collect::<Vec<_>>();
     // Plex supplies season and episode order. Reverse only this view's copy.
     let mut items = items;
     if plex {
@@ -808,6 +859,9 @@ fn EpisodeList(items: Vec<Episode>, plex: bool) -> impl IntoView {
     }
     let items = StoredValue::new(items);
     view! {
+        {(pending>0).then(||view!{
+            <p class="review-heading">"Review requested · Check the sources and choose a label below. Unresolved episodes stay out of collections."</p>
+        })}
         {(plex && unknown>0).then(||{
             let label=if unknown==1 {"1 regular episode has".to_string()}else{format!("{unknown} regular episodes have")};
             view!{<p class="guide-hint classification-note">
@@ -829,7 +883,7 @@ fn EpisodeList(items: Vec<Episode>, plex: bool) -> impl IntoView {
                                 on:click=move |_| filter.set(kind)
                             >
                                 {if let Kind(k) = kind { Some(view! { <i class=k.label() /> }) } else { None }}
-                                {match kind { All => "All", Collection => "Collection", Kind(k) => k.label() }}
+                                {match kind { All => "All", Collection => "Collection", Pending => "Needs review", Manual => "Your labels", Kind(k) => k.label() }}
                                 <span>{count}</span>
                             </button>
                         }
@@ -845,7 +899,7 @@ fn EpisodeList(items: Vec<Episode>, plex: bool) -> impl IntoView {
                         let rows = all
                             .iter()
                             .filter(|e| selected.includes(e))
-                            .map(|ep| view! { <EpisodeRow ep=ep.clone() plex=plex /> })
+                            .map(|ep| view! { <EpisodeRow ep=ep.clone() plex=plex id=id /> })
                             .collect::<Vec<_>>();
                         if rows.is_empty() {
                             view! { <li class="empty">"No episodes in this view."</li> }.into_any()

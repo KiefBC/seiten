@@ -23,7 +23,7 @@ function mockState() {
     metadata: new Map<number, {title?:string; originallyAvailableAt:string}>(),
     machine: "machine1", section: 2, fail: false, omitKey: "",
     pageFault: null as "changed total" | "duplicate key" | null,
-    holdEpisodes: false, episodeIds: false, auditParts:false, changedEdition:false,
+    disputed: false, supplementalId: 0, holdEpisodes: false, episodeIds: false, auditParts:false, changedEdition:false,
     releaseEpisodes: undefined as (() => void) | undefined,
     scans: 0, aniListAttempts: 0, missing: -1,
     writes: [] as URL[],
@@ -38,12 +38,13 @@ const webhookToken = "mock-tautulli-secret";
 const sonarrToken = "mock-import-key";
 const rescanToken = "mock-rescan-key";
 
-const test = base.extend<{site: Site; mappingCache: boolean; localMedia: boolean; auditMedia:boolean; unlistedMedia:boolean}>({
+const test = base.extend<{site: Site; selectAnimation: boolean; mappingCache: boolean; localMedia: boolean; auditMedia:boolean; unlistedMedia:boolean}>({
+  selectAnimation: [false, {option:true}],
   mappingCache: [false, {option:true}],
   auditMedia: [false,{option:true}],
   unlistedMedia: [false,{option:true}],
   localMedia: [false, {option:true}],
-  site: async ({page, mappingCache, localMedia, auditMedia, unlistedMedia}, use) => {
+  site: async ({page, selectAnimation, mappingCache, localMedia, auditMedia, unlistedMedia}, use) => {
     const mock = mockState();
     const {writes, collections, extraEpisodes} = mock;
     const dir = mkdtempSync(join(tmpdir(), "seiten-test-"));
@@ -104,7 +105,7 @@ const test = base.extend<{site: Site; mappingCache: boolean; localMedia: boolean
           const offset = Number(req.headers["x-plex-container-start"]);
           return send({ size: 1, totalSize: 2, offset, Metadata: [
             offset === 0 ? { ratingKey: "11", ...mock.series, Genre: [{tag:"Action"},{tag:"Slice of Life"},{tag:"Adventure"}], thumb: "/library/metadata/11/thumb/700" }
-              : { ratingKey: "12", title: mock.changedEdition?"Another edition":"Unlisted Show", Genre: [{tag:"Slice of Life"},{tag:"Action"}], Country: [{tag:"Japan"}], thumb: "/library/collections" },
+              : { ratingKey: "12", ...(mock.disputed ? {year:2005,title:"Basilisk"} : mock.supplementalId ? {year:2024,title:"Chained Soldier"} : {title: mock.changedEdition?"Another edition":"Unlisted Show"}), Genre: [{tag:"Slice of Life"},{tag:"Action"}], Country: [{tag:selectAnimation?"USA":"Japan"}], thumb: "/library/collections" },
           ] });
         }
         case "/library/metadata/11/thumb/700":
@@ -114,7 +115,7 @@ const test = base.extend<{site: Site; mappingCache: boolean; localMedia: boolean
         case "/library/metadata/11/allLeaves":
         case "/library/metadata/12/allLeaves":
           return paged([
-            [5, 2, 1], [2, 1, 2], [3, 1, 3], [4, 1, 4], [1, 1, 1], [0, 0, 1],
+            mock.disputed ? [5, 1, 10] : [5, 2, 1], [2, 1, 2], [3, 1, 3], [4, 1, 4], [1, 1, 1], [0, 0, 1],
             ...extraEpisodes,
           ].filter(([absolute]) => absolute !== mock.missing).map(([absolute, parentIndex, index]) => ({
             ratingKey: String(100 + absolute), parentIndex, index,
@@ -123,7 +124,7 @@ const test = base.extend<{site: Site; mappingCache: boolean; localMedia: boolean
             ...(mock.episodeIds && url.pathname==="/library/metadata/12/allLeaves" &&
                url.searchParams.get("includeGuids")==="1" && {
                  originallyAvailableAt:"2024-02-12",
-                 Guid:[{id:"tvdb://"+(3000+absolute)},{id:"tmdb://"+(4000+absolute)}],
+                 Guid:[{id:"tvdb://"+(absolute===5 && mock.supplementalId || 3000+absolute)},{id:"tmdb://"+(4000+absolute)}],
                }),
             ...(absolute === 1 && {Media: [{
               videoResolution: "1080", width: 1920, height: 1080, videoCodec:"h264",
@@ -203,6 +204,7 @@ const test = base.extend<{site: Site; mappingCache: boolean; localMedia: boolean
     const app = spawn(resolve("../target/debug/server"), [], {
       cwd: dir, stdio: ["ignore", "ignore", "inherit"],
       env: {
+        ...(selectAnimation && {PLEX_LIBRARIES:"2"}),
         PATH: process.env.PATH, HOME: dir, LEPTOS_SITE_ADDR: address,
         LEPTOS_SITE_ROOT: resolve("../target/site"), LEPTOS_OUTPUT_NAME: "seiten",
         HTTPS_PROXY: mockUrl, NO_PROXY: "127.0.0.1",
@@ -911,6 +913,75 @@ test("One Piece review preserves the special and the episodes on both sides", as
   await button("Create Plex collection").click();
   await expect(page.getByRole("status")).toContainText("with 6 episodes");
   expect(mock.collections.get("50")!.keys).toEqual(["101","102","105","689","691","692"]);
+});
+
+test.describe("explicit Plex section", () => {
+  test.use({selectAnimation:true});
+  test("includes animation outside the anime filter without inventing classifications", async ({page,site}) => {
+    await site.sync();
+    await site.nav("Library").click();
+    await expect(page.locator(".card").filter({hasText:"Unlisted Show"})).toContainText("No eligible episodes");
+    expect(site.mock.writes).toHaveLength(0);
+  });
+});
+
+test("disputed classification can be reviewed, survives sync and can be undone", async ({page,site}) => {
+  site.mock.episodeIds = site.mock.disputed = true;
+  site.mock.supplementalId = 298175;
+  await site.sync();
+  await site.nav("Library").click();
+  await expect(page.locator(".review-alert")).toContainText("1 episode needs review");
+  await page.locator(".review-alert").getByRole("link",{name:/Basilisk/}).click();
+  await expect(page.locator(".episode-row")).toHaveCount(1);
+  await expect(page.locator(".episode-row")).toContainText("S01 E10");
+  await expect(page.locator(".label-editor")).toContainText("recap");
+  await expect(site.button("Create Plex collection")).toBeDisabled();
+  await page.setViewportSize({width:375,height:740});
+  const label = page.getByLabel("Episode classification");
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await label.selectOption("Canon");
+  await expect(page.locator(".label-editor")).toContainText("Included");
+  await site.button("Save label").click();
+  await expect(page.getByRole("status")).toContainText("Label saved");
+  await expect(site.button("Create Plex collection")).toBeEnabled();
+  expect(site.mock.writes).toHaveLength(0);
+  await page.setViewportSize({width:1200,height:850});
+  await site.nav("Library").click();
+  await expect(page.locator(".review-alert")).toHaveCount(0);
+  await site.sync();
+  await page.reload();
+  await page.locator(".card").filter({hasText:"Basilisk"}).click();
+  await expect(page.locator(".episode-row")).toContainText("Canon");
+  await site.button("Create Plex collection").click();
+  await expect.poll(() => site.mock.collections.get("50")?.keys).toEqual(["105"]);
+  await page.locator(".episode-row").click();
+  await site.button("Reset label").click();
+  await expect(site.button("Create Plex collection")).toBeDisabled();
+  await expect(page.locator(".label-editor")).toContainText("recap");
+  await site.nav("Library").click();
+  await expect(page.locator(".review-alert")).toContainText("1 episode needs review");
+});
+
+test("supplemental guide uses exact IDs and rechecks them before export", async ({page,site}) => {
+  site.mock.episodeIds = true;
+  site.mock.supplementalId = 10398389;
+  await site.sync();
+  await site.nav("Library").click();
+  const card = page.locator(".card").filter({hasText:"Chained Soldier"});
+  await expect(card).toContainText("1 eligible");
+  await card.click();
+  await expect(page.locator(".episode-row")).toHaveCount(1);
+  await expect(page.locator(".episode-row")).toContainText("S02 E01");
+  await page.locator(".episode-row").click();
+  await expect(page.getByRole("link",{name:/Classification source/})).toHaveAttribute("href", "https://www.animefillerguide.com/anime/mato-seihei-no-slave/");
+  await expect(page.locator(".classification-note")).toContainText("4 regular episodes");
+  site.mock.supplementalId++;
+  await site.button("Create Plex collection").click();
+  await expect(page.getByRole("status")).toContainText("identifiers changed");
+  expect(site.mock.writes).toHaveLength(0);
+  site.mock.supplementalId--;
+  await site.button("Create Plex collection").click();
+  await expect.poll(() => site.mock.collections.get("50")?.keys).toEqual(["105"]);
 });
 
 test("unknown episodes stay visible without a guide or a mapping cache", async ({page,site}) => {

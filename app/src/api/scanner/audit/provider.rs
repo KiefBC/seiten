@@ -86,6 +86,7 @@ pub(in crate::api::scanner) struct Part {
     pub(super) edition: Option<String>,
     pub(super) group: Option<String>,
     pub(super) guids: Vec<String>,
+    pub(super) reviewed_tvdb: Option<u32>,
 }
 
 fn numeric(v: &Value) -> Option<i64> {
@@ -116,6 +117,7 @@ pub(in crate::api::scanner) fn extract(
     item: &Item,
 ) -> Vec<Part> {
     let mut out = vec![];
+    let reviewed_tvdb = crate::api::identity::file_titles::identify(item);
     for v in array(&item.media) {
         let parts = array(&v["Part"]);
         for (i, p) in parts.iter().enumerate() {
@@ -141,6 +143,7 @@ pub(in crate::api::scanner) fn extract(
                     .and_then(|s| map(roots, machine, library, s)),
                 edition: tag(v["editionTitle"].as_str().or(item.edition_title.as_deref())),
                 group: tag(v["releaseGroup"].as_str()),
+                reviewed_tvdb,
                 guids: item.guids.iter().map(|g| g.id.clone()).collect(),
             });
         }

@@ -213,12 +213,18 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                 .plex
                 .then(move || {
                     view! {
-                        <details open=!has_guide>
+                        <details open=!has_guide && show.eligible == 0 && show.pending_labels == 0 && show.manual_labels == 0>
                             <summary>
                                 {if let Some(key) = show.slug {
                                     format!("Matched guide · {key}")
                                 } else {
-                                    "No matching guide · Link one manually".to_owned()
+                                    if show.manual_labels > 0 {
+                                        "Using local labels · Link an AnimeFillerList guide".to_owned()
+                                    } else if show.eligible > 0 {
+                                        "Supplemental episode guide · Change guide".to_owned()
+                                    } else {
+                                        "No AnimeFillerList guide · Link one manually".to_owned()
+                                    }
                                 }}
                             </summary>
                             <p>
@@ -260,7 +266,7 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                         .get()
                         .map(|r| match r {
                             Ok(items) => {
-                                view! { <EpisodeList items=items plex=show.plex /> }.into_any()
+                                view! { <EpisodeList items=items plex=show.plex id=id /> }.into_any()
                             }
                             Err(_) => {
                                 view! {
@@ -278,7 +284,7 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
 }
 
 #[component]
-pub(super) fn EpisodeRow(ep: Episode, plex: bool) -> impl IntoView {
+pub(super) fn EpisodeRow(ep: Episode, plex: bool, id: StoredValue<String>) -> impl IntoView {
     let num = match (ep.season, ep.number, ep.absolute) {
         (Some(s), Some(n), Some(absolute)) => format!("S{s:02} E{n:02} ({absolute})"),
         (Some(s), Some(n), None) => format!("S{s:02} E{n:02}"),
@@ -303,7 +309,7 @@ pub(super) fn EpisodeRow(ep: Episode, plex: bool) -> impl IntoView {
         }
         .into_any();
     }
-    let expanded = RwSignal::new(false);
+    let expanded = RwSignal::new(ep.label_review.as_ref().is_some_and(LabelReview::pending));
     let files = StoredValue::new(ep.files);
     view! {
         <li class:expanded=move || expanded.get()>
@@ -317,11 +323,23 @@ pub(super) fn EpisodeRow(ep: Episode, plex: bool) -> impl IntoView {
             </button>
             <Show when=move || expanded.get()>
                 <div class="media-files">
+                    {ep.label_review.clone().map(|review|view!{ <LabelEditor review=review id=id /> }.into_any())}
+                    {(ep.season.is_some_and(|s|s>0) && ep.label_review.is_none() && ep.kind==EpisodeType::Unknown).then(||view!{
+                        <p>"Confirm the episode identity before assigning a label. Check the Plex match or link an episode guide, then sync."</p>
+                    })}
                     {(ep.season==Some(0)).then(|| view!{
                         <p>"Special · excluded from collections"</p>
                     })}
                     {(ep.season!=Some(0) && ep.kind==EpisodeType::Unknown).then(|| view!{
                         <p>"Filler status unknown · excluded from collections"</p>
+                    })}
+                    {ep.classification_source.clone().map(|url|view!{
+                        <p><a href=url target="_blank" rel="noreferrer noopener">"Classification source ↗"</a></p>
+                    })}
+                    {ep.label_review.as_ref().is_some_and(|r|r.file_title_identified).then(||view!{
+                        <p>"Matched the series tag, season, episode and filename title to "
+                            <a href="https://thetvdb.com/series/god-and-heroes/allseasons/official" target="_blank" rel="noreferrer noopener">"TVDB ↗"</a>
+                            ". File contents unverified."</p>
                     })}
                     {ep.plex_identified.then(||view!{
                         <p>"Plex supplied a unique TVDB episode ID."</p>

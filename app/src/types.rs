@@ -49,13 +49,42 @@ impl EpisodeType {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LabelReview {
+    #[serde(default)]
+    pub file_title_identified: bool,
+    pub token: Option<String>,
+    pub automatic: EpisodeType,
+    pub manual: Option<EpisodeType>,
+    pub conflict: Option<LabelConflict>,
+    pub stale: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LabelConflict {
+    pub explanation: String,
+    pub guide: String,
+    pub dissent: String,
+}
+
+impl LabelReview {
+    pub fn pending(&self) -> bool {
+        self.stale || (self.manual.is_none() && self.conflict.is_some())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Episode {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_review: Option<LabelReview>,
     pub season: Option<i32>,
     pub number: Option<i32>,
     pub absolute: Option<i32>,
     /// Plex supplied a unique public episode ID. This says nothing about guide order.
     #[serde(default)]
     pub plex_identified: bool,
+    /// Reviewed secondary guide used when no primary guide is linked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification_source: Option<String>,
     /// An unconfirmed AniDB series and episode, independent of guide order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anidb_hint: Option<(i32, i32)>,
@@ -102,6 +131,12 @@ pub struct EpisodeReview {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Summary {
+    #[serde(default)]
+    pub pending_labels: usize,
+    #[serde(default)]
+    pub manual_labels: usize,
+    #[serde(default)]
+    pub unknown_labels: usize,
     /// Suggested primary AniDB ID and corroborating TVDB series.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anidb_link: Option<(i32, i32)>,

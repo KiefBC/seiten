@@ -187,6 +187,15 @@ async fn link_anidb(id: String, slug: String, aid: i32) -> Result<String, Server
 }
 
 #[server]
+async fn set_episode_label(
+    id: String,
+    token: String,
+    choice: String,
+) -> Result<String, ServerFnError> {
+    Ok(api::library::set_label(&expect_context::<AppState>(), &id, &token, &choice).await?)
+}
+
+#[server]
 async fn review_episodes(
     id: String,
     tokens: Vec<String>,
