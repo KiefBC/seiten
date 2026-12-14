@@ -1678,3 +1678,46 @@ test("reviewer selects explicit additions and can withdraw individual approvals"
   expect(site.mock.writes).toEqual([]);
   expect(execFileSync("sqlite3",[site.db,"SELECT count(*) FROM classification_decision"]).toString().trim()).toBe("4");
 });
+
+test("alternate orders explain both positions and stay out of bulk approval and exports",async({page,site})=>{
+  site.mock.episodeIds=true;
+  site.mock.supplementalId=10398389;
+  await site.sync();
+  execFileSync("sqlite3",[site.db,`
+    INSERT INTO classification_scope(id,snapshot_id,family,slug,edition_year,ordering,checked_date,first_number,last_number,sources,digest)
+    SELECT 'scope',h.snapshot_id,'fillerlists','example',2024,'Japanese broadcast','2026-11-30',1,12,'[]','sample'
+    FROM provider_head h JOIN source_entry e ON h.entry_id=e.id WHERE e.external_key='12';
+    INSERT INTO classification_head SELECT snapshot_id,family,id,'complete',unixepoch() FROM classification_scope;
+    INSERT INTO classification_evidence
+    SELECT 'scope',s.id,i.decision_id,d.story_episode_id,CAST(s.source_key AS INTEGER)-95,s.source_key,'mixed',0
+    FROM source_episode s JOIN current_identity i ON i.source_episode_id=s.id
+    JOIN decision_part d ON d.decision_id=i.decision_id JOIN source_entry e ON e.id=s.entry_id
+    WHERE s.source_key IN ('101','102','103') AND e.external_key='12';
+    INSERT INTO classification_order_link
+    SELECT 'scope',b.source_episode_id,a.source_episode_id,c.source_episode_id,2024,7,'10','20','stale'
+    FROM classification_evidence a,classification_evidence b,classification_evidence c
+    WHERE a.absolute=6 AND b.absolute=7 AND c.absolute=8;
+  `]);
+  await page.setViewportSize({width:375,height:760});
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await page.reload();
+  await site.nav("Library").click();
+  const center=page.getByRole("region",{name:"Review center"});
+  await center.getByText("Alternate orders · 1").press("Enter");
+  await center.getByRole("link",{name:/Chained Soldier/}).first().click();
+  await expect(page.locator(".episode-row")).toHaveCount(1);
+  await page.locator(".episode-row").press("Enter");
+  const editor=page.locator(".label-editor");
+  await expect(editor).toContainText("Plex S01 E02 · TVmaze S2024 E07");
+  await expect(editor).toContainText("Japanese broadcast #7");
+  await expect(editor).toContainText("FillerLists uses TVmaze");
+  await expect(editor).toContainText("Would add to future collections");
+  await expect(site.button("Accept Mixed")).toBeVisible();
+  await expect(page.getByRole("group",{name:"Approve explicit additions"})).toHaveCount(0);
+  await expect(site.button("Create Plex collection")).toBeDisabled();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+  await site.button("Accept Mixed").press("Enter");
+  await expect(page.getByText(/This episode or label changed/).first()).toBeVisible();
+  expect(site.mock.writes).toHaveLength(0);
+  expect(execFileSync("sqlite3",[site.db,"SELECT count(*) FROM classification_decision"]).toString().trim()).toBe("0");
+});
