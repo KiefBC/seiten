@@ -27,17 +27,21 @@ pub(super) fn ReviewAlert<'a>(shows: &'a [Summary]) -> impl IntoView {
 #[component]
 pub(super) fn LabelIndex(shows: StoredValue<Vec<Summary>>) -> impl IntoView {
     shows.with_value(|all| {
-        [("proposals","Explicit additions"),("differences","Provider differences"), ("unknown", "Unknown episodes"), ("manual", "Your labels")]
+        [("identities","Identity reviews"),("accepted","Accepted evidence"),("dismissed","Dismissed reviews"),("proposals","Explicit additions"),("differences","Provider differences"), ("unknown", "Unknown episodes"), ("manual", "Your labels")]
             .into_iter()
             .filter_map(|(mode, label)| {
                 let mut count = 0;
                 let rows = all
                     .iter()
                     .filter_map(|s| {
-                        let n = if mode=="proposals" { s.preview_additions } else if mode=="differences" {s.preview_discrepancies} else if mode == "unknown" {
-                            s.unknown_labels
-                        } else {
-                            s.manual_labels
+                        let n = match mode {
+                            "identities"=>s.identity_reviews,
+                            "accepted"=>s.accepted_labels,
+                            "dismissed"=>s.dismissed_labels,
+                            "proposals"=>s.preview_additions,
+                            "differences"=>s.preview_discrepancies,
+                            "unknown"=>s.unknown_labels,
+                            _=>s.manual_labels,
                         };
                         if n == 0 {
                             return None;
@@ -83,6 +87,12 @@ pub(super) fn LabelEditor(review: LabelReview, id: StoredValue<String>) -> impl 
             .is_some_and(|p| p.proposed.is_some());
     let dismissed = review.dismissed;
     let undo = review.undo;
+    let accept = review
+        .can_accept()
+        .then(|| review.preview.as_ref()?.proposed)
+        .flatten();
+    let approved = review.accepted.is_some();
+    let automatic_approval = review.accepted.as_deref() == Some("automatic");
     let heading = if stale {
         "Evidence changed"
     } else if review.pending() {
@@ -95,6 +105,8 @@ pub(super) fn LabelEditor(review: LabelReview, id: StoredValue<String>) -> impl 
     view! {
         <div class="label-editor" class:attention=pending>
             <strong>{heading}</strong>
+            {approved.then(||view!{<p>{format!("{} · {automatic} · FillerLists",if automatic_approval{"Automatically accepted"}else{"Your approval"})}</p>})}
+            {review.accepted_evidence.map(|saved|view!{<small>{format!("Saved revision · {saved}")}</small>})}
             {review.preview.map(|proof|view!{<EditorialEvidence proof=proof />})}
             {review.conflict.map(|c|view!{
                 <p>{c.explanation}</p>
@@ -109,6 +121,15 @@ pub(super) fn LabelEditor(review: LabelReview, id: StoredValue<String>) -> impl 
             {if review.token.is_some() {
                 view!{
                     <div class="label-actions">
+                        {accept.map(|k|view!{
+                            <button class="secondary" disabled=move||ui.busy.get()
+                                on:click=move |_|ui.label(id.get_value(),token.get_value(),"Accept".into())>{format!("Accept {}",k.label())}</button>
+                            <small>{if k.collection_eligible(Some(1)){"Included in future collections."}else{"Excluded from future collections."}}</small>
+                        })}
+                        {(approved && manual.is_none()).then(||view!{
+                            <button class="secondary" disabled=move||ui.busy.get()
+                                on:click=move |_|ui.label(id.get_value(),token.get_value(),"Withdraw".into())>"Undo approval"</button>
+                        })}
                         <select aria-label="Episode classification" disabled=move||ui.busy.get() on:change=move|ev|choice.set(event_target_value(&ev))>
                             <option value="">"Choose a label…"</option>
                             <option value="Canon">"Canon"</option>
@@ -171,12 +192,41 @@ fn EditorialEvidence(proof: ClassificationPreview) -> impl IntoView {
                         <a href=source target="_blank" rel="noopener noreferrer">"Sources ↗"</a>
                         {proof.maze.map(|id|view!{<a href=format!("https://www.tvmaze.com/episodes/{id}") target="_blank" rel="noopener noreferrer">"TVmaze ↗"</a>})}
                     </div>
-                    <small>"Preview only. Matched to your local order using data from "
+                    <small>"Evidence matched to your local order using data from "
                         <a href="https://fillerlists.com/data" target="_blank" rel="noopener noreferrer">"FillerLists and its sources"</a>
                         " under " <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">"CC BY-SA 4.0"</a>"."
                     </small>
                 }
             })}
         </div>
+    }
+}
+
+#[component]
+pub(super) fn BatchApproval(
+    options: Vec<(String, String)>,
+    id: StoredValue<String>,
+) -> impl IntoView {
+    let ui = expect_context::<Controls>();
+    let selected = RwSignal::new(Vec::<String>::new());
+    let count = move || selected.with(Vec::len);
+    view! {
+        <fieldset class="batch-approval" disabled=move||ui.busy.get()>
+            <legend>"Approve explicit additions"</legend>
+            <p>"Select up to 500 episodes. Each selection adds one eligible episode to future collections. Existing Plex collections stay unchanged."</p>
+            {options.into_iter().map(|(token,title)|{
+                view!{<label><input type="checkbox" on:change=move|event|{
+                    let checked=event_target_checked(&event);
+                    selected.update(|v|{
+                        v.retain(|s|s!=&token);
+                        if checked{v.push(token.clone())}
+                    });
+                } />{title}</label>}
+            }).collect_view()}
+            <button class="primary" disabled=move||!(1..=500).contains(&count())
+                on:click=move|_|ui.approve(id.get_value(),selected.get_untracked())>
+                {move||format!("Accept selected ({})",count())}
+            </button>
+        </fieldset>
     }
 }

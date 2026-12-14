@@ -495,20 +495,37 @@ fn ProviderIdentity(id: StoredValue<String>) -> impl IntoView {
     let data = RwSignal::new(None::<IdentityPreview>);
     let loading = RwSignal::new(false);
     let failed = RwSignal::new(false);
-    view! {
-        <details class="provider-identity" on:toggle=move |_|{
-            if loading.get_untracked(){return}
-            loading.set(true);
-            spawn_local(async move{
-                match get_provider_identity(id.get_value()).await{
-                    Ok(preview)=>{data.try_set(Some(preview));failed.try_set(false);}
-                    Err(_)=>{failed.try_set(true);}
+    let ui = expect_context::<Controls>();
+    let initial = ui.reopen_identity.get_untracked().as_ref() == Some(&id.get_value())
+        || use_query_map().with_untracked(|q| q.get("labels").as_deref() == Some("identities"));
+    let read = move || {
+        if loading.get_untracked() {
+            return;
+        }
+        loading.set(true);
+        spawn_local(async move {
+            match get_provider_identity(id.get_value()).await {
+                Ok(preview) => {
+                    data.try_set(Some(preview));
+                    failed.try_set(false);
                 }
-                loading.try_set(false);
-            });
-        }>
+                Err(_) => {
+                    failed.try_set(true);
+                }
+            }
+            loading.try_set(false);
+        });
+    };
+    if initial {
+        Effect::new(move |_| {
+            ui.reopen_identity.set(None);
+            read();
+        });
+    }
+    view! {
+        <details class="provider-identity" id="episode-identifiers" open=initial on:toggle=move |_|read()>
             <summary>"Episode identifiers"</summary>
-            <p>"Evidence preview only. Your labels and collections stay unchanged."</p>
+            <p>"These decisions stay in Seiten. Confirming a new episode allows label editing. No Plex record or collection is changed."</p>
             {move ||failed.get().then(||view!{<p>"Could not read saved evidence. Reopen to retry."</p>})}
             {move ||data.get().map(|report|{
                 let count=report.observed;
@@ -516,6 +533,7 @@ fn ProviderIdentity(id: StoredValue<String>) -> impl IntoView {
                     <p>{format!("Plex supplied public IDs for {count} episodes.")}</p>
                     <div class="review-links">{report.series.into_iter().map(|(name,url)|view!{<a href=url rel="noreferrer noopener" target="_blank">{name}" ↗"</a>}).collect_view()}</div>
                     <div class="review-links">{report.providers.into_iter().map(|(name,url)|view!{<a href=url rel="noreferrer noopener" target="_blank">"Data from "{name}" ↗"</a>}).collect_view()}</div>
+                    {report.reviews.into_iter().map(|review|view!{<ProviderDecision id=id review=review />}).collect_view()}
                     {report.messages.into_iter().map(|text|view!{<p>{text}</p>}).collect_view()}
                     {(!report.episodes.is_empty()).then(||view!{
                         <details><summary>"Compare episode order"</summary>
@@ -523,6 +541,84 @@ fn ProviderIdentity(id: StoredValue<String>) -> impl IntoView {
                     })}
                 }
             })}
+        </details>
+    }
+}
+
+#[component]
+fn ProviderDecision(id: StoredValue<String>, review: IdentityReview) -> impl IntoView {
+    let ui = expect_context::<Controls>();
+    let token = StoredValue::new(review.token);
+    let chosen = RwSignal::new(String::new());
+    let save = move |action: &'static str, value: String| {
+        if ui.busy.get_untracked() {
+            return;
+        }
+        ui.busy.set(true);
+        let key = id.get_value();
+        let expected = token.get_value();
+        spawn_local(async move {
+            match review_provider_identity(key.clone(), expected, action.into(), value).await {
+                Ok(text) => {
+                    ui.message(text, false);
+                    ui.reopen_identity.set(Some(key));
+                    ui.reload().await;
+                }
+                Err(err) => ui.fail(err),
+            }
+        })
+    };
+    let title = review.title;
+    let selected = review.accepted;
+    let condition = if review.stale {
+        "Changed evidence · verify before reuse"
+    } else if selected.is_some() {
+        "Saved match"
+    } else if review.dismissed {
+        "Dismissed"
+    } else {
+        "Check identity"
+    };
+    view! {
+        <details class="label-editor" open=review.stale>
+            <summary>{format!("{title} · {condition}")}</summary>
+            <p>{review.explanation}</p>
+            <div class="review-links">{review.records.into_iter().map(|(value,href)|view!{
+                <a href=href target="_blank" rel="noopener noreferrer">{format!("View record {value} ↗")}</a>
+            }).collect_view()}</div>
+            <div class="label-actions">
+                {if let Some(value)=selected{
+                    view!{
+                        <strong>{format!("Local selection · {value}")}</strong>
+                        <button class="secondary" disabled=move||ui.busy.get() on:click=move |_|save("undo",String::new())>"Undo match"</button>
+                    }.into_any()
+                }else if review.dismissed{
+                    view!{<button class="secondary" disabled=move||ui.busy.get() on:click=move |_|save("restore",String::new())>"Restore identity review"</button>}.into_any()
+                }else{
+                    view!{
+                        {review.choices.into_iter().map(|value|{
+                            let label=format!("Confirm {value}");
+                            view!{
+                                <button class="primary" disabled=move||ui.busy.get() on:click=move |_|save("accept",value.clone())>{label}</button>
+                            }
+                        }).collect_view()}
+                        {review.manual_episode.then(||view!{
+                            <p>"Only the episode position agrees. Inspect the linked episode and enter its ID if you independently verified this story."</p>
+                            <input aria-label="Verified episode identifier" placeholder="Verified episode ID" inputmode="numeric" maxlength="20"
+                                on:input=move |ev|chosen.set(event_target_value(&ev))/>
+                            <button class="secondary" disabled=move||ui.busy.get()||chosen.get().is_empty()
+                                on:click=move |_|save("accept",chosen.get_untracked())>"Confirm verified episode"</button>
+                        })}
+                        {review.manual_series.then(||view!{
+                            <input aria-label="Alternative series identifier" placeholder="Alternative series ID" inputmode="numeric" maxlength="20"
+                                on:input=move |ev|chosen.set(event_target_value(&ev))/>
+                            <button class="secondary" disabled=move||ui.busy.get()||chosen.get().is_empty()
+                                on:click=move |_|save("accept",chosen.get_untracked())>"Use series ID"</button>
+                        })}
+                        <button class="secondary" disabled=move||ui.busy.get() on:click=move |_|save("dismiss",String::new())>"Dismiss identity review"</button>
+                    }.into_any()
+                }}
+            </div>
         </details>
     }
 }

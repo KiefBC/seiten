@@ -20,7 +20,8 @@ type Site = {
 function mockState() {
   return {
     series: {title:"Naruto", year:2002},
-    metadata: new Map<number, {title?:string; originallyAvailableAt:string}>(),
+    metadata: new Map<number, {title?:string; originallyAvailableAt:string|null}>(),
+    showGuid: "", showEdition: "", episodeGuid: "", wrongParent: false, wrongCreateSection: false,
     machine: "machine1", section: 2, html: false, fail: false, omitKey: "",
     pageFault: null as "changed total" | "duplicate key" | null,
     publicSeriesId: 0, disputed: false, supplementalId: 0, holdEpisodes: false, episodeIds: false, auditParts:false, changedEdition:false,
@@ -110,7 +111,7 @@ const test = base.extend<{site: Site; selectAnimation: boolean; mappingCache: bo
           if (mock.fail) return res.writeHead(503).end();
           const offset = Number(req.headers["x-plex-container-start"]);
           return send({ size: 1, totalSize: 2, offset, Metadata: [
-            offset === 0 ? { ratingKey: "11", ...mock.series, Genre: [{tag:"Action"},{tag:"Slice of Life"},{tag:"Adventure"}], thumb: "/library/metadata/11/thumb/700" }
+            offset === 0 ? { ratingKey: "11", ...mock.series, ...(mock.showGuid && {guid: mock.showGuid}), ...(mock.showEdition && {editionTitle:mock.showEdition}), Genre: [{tag:"Action"},{tag:"Slice of Life"},{tag:"Adventure"}], thumb: "/library/metadata/11/thumb/700" }
               : { ratingKey: "12", ...(mock.publicSeriesId && {guid:"plex://show/abcdefabcdefabcdefabcdef",Guid:[{id:"tvdb://"+mock.publicSeriesId},{id:"https://secret.invalid/token"}]}), ...(mock.disputed ? {year:2005,title:"Basilisk"} : mock.supplementalId ? {year:2024,title:"Chained Soldier"} : {title: mock.changedEdition?"Another edition":"Unlisted Show"}), Genre: [{tag:"Slice of Life"},{tag:"Action"}], Country: [{tag:selectAnimation?"USA":"Japan"}], thumb: "/library/collections" },
           ] });
         }
@@ -126,6 +127,9 @@ const test = base.extend<{site: Site; selectAnimation: boolean; mappingCache: bo
           ].filter(([absolute]) => absolute !== mock.missing).map(([absolute, parentIndex, index]) => ({
             ratingKey: String(100 + absolute), parentIndex, index,
             title: absolute ? "Episode " + absolute : "Special",
+            ...(absolute > 0 && absolute <= 5 && {originallyAvailableAt: mock.series.year + "-01-0" + absolute}),
+            ...(mock.episodeGuid && absolute === 1 && {Guid:[{id:mock.episodeGuid}]}),
+            ...(mock.wrongParent && {grandparentRatingKey:"42"}),
             ...mock.metadata.get(absolute),
             ...(mock.episodeIds && url.pathname==="/library/metadata/12/allLeaves" &&
                url.searchParams.get("includeGuids")==="1" && {
@@ -152,8 +156,9 @@ const test = base.extend<{site: Site; selectAnimation: boolean; mappingCache: bo
           writes.push(url);
           const title = url.searchParams.get("title")!;
           const ratingKey = String(50 + collections.size);
-          collections.set(ratingKey, {title, keys: uriKeys()});
-          return send({ Metadata: [{ratingKey, title, type: "collection", subtype: "episode"}] });
+          collections.set(ratingKey, {title, keys: uriKeys().filter(key => key !== mock.omitKey)});
+          return send({ librarySectionID: mock.wrongCreateSection ? "3" : "2",
+            Metadata: [{ratingKey, title, type: "collection", subtype: "episode"}] });
         }
         default:
           res.writeHead(404).end();
@@ -264,6 +269,12 @@ const test = base.extend<{site: Site; selectAnimation: boolean; mappingCache: bo
       await page.emulateMedia({reducedMotion:"reduce"});
       await page.goto(host, { waitUntil: "networkidle" });
       const sync = async () => {
+        // Seed title + airdate evidence for the five original guide entries.
+        // Leave explicit disagreement fixtures and missing records untouched.
+        execFileSync("sqlite3", [db, `
+          UPDATE episodes SET airdate='${mock.series.year}-01-0'||substr(title,-1)
+            WHERE airdate IS NULL AND title GLOB 'Episode [1-5]';
+        `]);
         await button("Sync Plex").click();
         await expect(page.getByRole("status")).toContainText("Synced 2 series");
       };
@@ -290,6 +301,39 @@ const test = base.extend<{site: Site; selectAnimation: boolean; mappingCache: bo
 });
 
 test.use({ timezoneId: "America/Los_Angeles" });
+
+test("collection export rechecks series, episode and parent identifiers before writing", async ({page,site})=>{
+  const {mock, sync, nav, button} = site;
+  mock.showGuid = "plex://show/abcdefabcdefabcdefabcdef";
+  mock.episodeGuid = "tvdb://9001";
+  await sync();
+  await nav("Library").click();
+  await page.locator(".card").filter({hasText:"Naruto"}).click();
+  const create = button("Create Plex collection");
+  const status = page.getByRole("status");
+  mock.showGuid = "plex://show/ffffffffffffffffffffffff";
+  await create.click();
+  await expect(status).toContainText("identifiers changed");
+  mock.showGuid = "plex://show/abcdefabcdefabcdefabcdef";
+  mock.wrongParent = true;
+  await create.click();
+  await expect(status).toContainText("unexpected data");
+  mock.wrongParent = false;
+  mock.showEdition = "Extended";
+  await create.click();
+  await expect(status).toContainText("identifiers changed");
+  mock.showEdition = "";
+  mock.episodeGuid = "tvdb://9002";
+  await create.click();
+  await expect(create).toBeEnabled();
+  await expect(status).toContainText("identifiers changed");
+  expect(mock.writes).toHaveLength(0);
+  mock.episodeGuid = "tvdb://9001";
+  mock.wrongCreateSection = true;
+  await create.click();
+  await expect(status).toContainText("incomplete collection");
+  expect(mock.writes).toHaveLength(1);
+});
 
 test("home controls, keyboard navigation and private settings", async ({ page, site }) => {
   const { button, nav, host, mockUrl, sync } = site;
@@ -546,11 +590,16 @@ test("filtered exports, guide reuse, paginated writes and incomplete membership"
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
   await page.locator("nav").getByText("Library").click();
   // More than one write and read page. Keep the previous collection intact.
-  for (let n = 6; n <= 205; n++) extraEpisodes.push([n, 2, n - 4]);
+  for (let n = 6; n <= 205; n++) {
+    extraEpisodes.push([n, 2, n - 4]);
+    mock.metadata.set(n, {originallyAvailableAt:"2002-02-01"});
+  }
   execFileSync("sqlite3", [db, `
     WITH guide(n) AS (VALUES ${extraEpisodes.map(([n]) => `(${n})`).join(",")})
-    INSERT INTO episodes(id,show_id,episode_num,episode_type,title)
-    SELECT randomblob(16),series.id,n,'canon','Episode ' || n FROM guide,series;
+    INSERT INTO episodes(id,show_id,episode_num,episode_type,title,airdate)
+    SELECT randomblob(16),series.id,n,'canon','Episode ' || n,'2002-02-01' FROM guide,series;
+    UPDATE source_episode SET available=0 WHERE entry_id IN
+      (SELECT id FROM source_entry WHERE provider='animefillerlist' AND external_key='naruto');
   `]);
   await button("Sync Plex").click();
   await expect(page.getByRole("status")).toContainText("1 matched");
@@ -574,6 +623,15 @@ test("filtered exports, guide reuse, paginated writes and incomplete membership"
   await expect(page.getByRole("status")).toContainText("incomplete collection");
   expect(collections.get("51")!.keys).toEqual(saved);
   expect(collections.get("52")!.keys).toEqual(["101", "102", "105", ...extraEpisodes.slice(0, -1).map(([n]) => String(100 + n))]);
+  // Losing a seed member must stop the export before the first append.
+  const before = writes.length;
+  mock.omitKey = "101";
+  await createCollection.click();
+  await expect.poll(() => collections.get("53")?.keys.length).toBe(99);
+  await expect(createCollection).toBeEnabled();
+  await expect(page.getByRole("status")).toContainText("incomplete collection");
+  expect(writes.slice(before).map(url => url.pathname)).toEqual(["/library/collections"]);
+  expect(collections.get("51")!.keys).toEqual(saved);
 });
 
 test("failed sync preserves saved library and manual guide links survive resync", async ({ page, site }) => {
@@ -722,7 +780,13 @@ test("startup keeps reviewed positions pending until guide evidence arrives", as
   `], {encoding:"utf8"}).trim();
   expect(pending()).toBe("2");
   await site.sync();
-  expect(pending()).toBe("2");
+  // Publishing the saved guide resolves 5. The absent episode 6 stays pending.
+  expect(pending()).toBe("1");
+  expect(execFileSync("sqlite3", [site.db, `
+    SELECT pos.number FROM source_episode s JOIN current_identity c ON c.source_episode_id=s.id
+      JOIN identity_decision d ON d.id=c.decision_id JOIN episode_position pos ON pos.source_episode_id=s.id
+    WHERE s.key_kind='provider_position' AND s.available=1 AND d.state='confirmed';
+  `], {encoding:"utf8"}).trim()).toBe("1");
   expect(site.mock.writes).toEqual([]);
 });
 
@@ -977,6 +1041,7 @@ test("identifier preview is scoped, private, and reports changed series IDs once
   site.mock.publicSeriesId=473467;
   await site.sync();
   await site.sync();
+  await expect(site.button("Sync Plex")).toBeEnabled();
   await site.nav("Library").click();
   await page.locator(".card").filter({hasText:"Unlisted Show"}).click();
   await page.setViewportSize({width:375,height:780});
@@ -991,6 +1056,18 @@ test("identifier preview is scoped, private, and reports changed series IDs once
   await expect(panel).toContainText("tvdb 3005");
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
   const sql=(q:string)=>execFileSync("sqlite3",[site.db,q],{encoding:"utf8"}).trim();
+  const series = panel.getByText("Series · tvdb · Check identity");
+  await series.press("Enter");
+  await site.button("Dismiss identity review").click();
+  await expect(panel.getByText("Series · tvdb · Dismissed")).toBeAttached();
+  await panel.getByText("Series · tvdb · Dismissed").click();
+  await site.button("Restore identity review").click();
+  await series.click();
+  await site.button("Confirm 473467").click();
+  await panel.getByText("Series · tvdb · Saved match").click();
+  await site.button("Undo match").click();
+  await expect(series).toBeAttached();
+  expect(sql("SELECT count(*) FROM provider_review_event")).toBe("4");
   expect(sql("SELECT count(*) FROM provider_snapshot")).toBe("3");
   expect(sql("SELECT count(*) FROM provider_check")).toBe("0");
   expect(sql("SELECT count(*) FROM plex_guid WHERE external_id LIKE '%secret%'")).toBe("0");
@@ -1113,6 +1190,8 @@ test.describe("provider evidence", () => {
   test("confirm a primary AniDB link without approving episode reviews", async ({page,site}) => {
     const {mock,db,sync,nav,button} = site;
     mock.series = {title:"Example",year:2015};
+    // Only the three candidate titles have dates in this fixture.
+    for (const n of [4,5]) mock.metadata.set(n, {originallyAvailableAt:null});
     for (const n of [1,2,3]) {
       mock.metadata.set(n, {originallyAvailableAt:`2015-01-0${n*2}`});
     }
@@ -1171,10 +1250,10 @@ test.describe("provider evidence", () => {
     await panel.locator("summary").click();
     await button("Undo S01 E03").click();
     await expect(panel.locator("summary")).toContainText("3 pending · 0 confirmed");
-    await expect(page.locator(".exports")).toContainText("3 eligible episodes");
+    await expect(page.locator(".exports")).toContainText("1 eligible episodes");
     expect(mock.writes).toHaveLength(0);
   });
-  test("review numbered parts on the same date without changing eligibility", async ({page, site}) => {
+  test("review numbered parts on the same date and export only confirmed stories", async ({page, site}) => {
     const {mock, db, sync, nav, button} = site;
     mock.series = {title:"Example", year:2015};
     for (const n of [1,2,3,4]) {
@@ -1197,13 +1276,13 @@ test.describe("provider evidence", () => {
     await expect(page.getByText("Matching part number · same airdate")).toHaveCount(3);
     await expect(page.locator(".episode-reviews")).not.toContainText("Journey (4)");
     const eligibility = page.locator(".exports");
-    await expect(eligibility).toContainText("3 eligible episodes");
+    await expect(eligibility).toContainText("1 eligible episodes");
     await button("Confirm 3 numbered titles").click();
     await expect(review).toContainText("3 confirmed");
     await expect(eligibility).toContainText("3 eligible episodes");
     await button("Undo S01 E02").click();
     await expect(review).toContainText("1 pending · 2 confirmed");
-    await expect(eligibility).toContainText("3 eligible episodes");
+    await expect(eligibility).toContainText("2 eligible episodes");
     expect(mock.writes).toHaveLength(0);
   });
   test("review a later season and show unconfirmed identities without changing filler status",async ({page,site})=>{
@@ -1555,4 +1634,47 @@ test("editorial previews never silently change exports and label edits are rever
   await site.button("Undo label").click();
   await expect(site.button("Create Plex collection")).toBeDisabled();
   expect(site.mock.writes).toHaveLength(0);
+});
+
+test("reviewer selects explicit additions and can withdraw individual approvals",async({page,site})=>{
+  site.mock.episodeIds=true;
+  site.mock.supplementalId=10398389;
+  await site.sync();
+  execFileSync("sqlite3",[site.db,`
+    INSERT INTO classification_scope(id,snapshot_id,family,slug,edition_year,ordering,checked_date,first_number,last_number,sources,digest)
+    SELECT 'scope',h.snapshot_id,'fillerlists','example',2024,'Japanese broadcast','2026-11-30',1,12,'[]','sample'
+    FROM provider_head h JOIN source_entry e ON h.entry_id=e.id WHERE e.external_key='12';
+    INSERT INTO classification_head SELECT snapshot_id,family,id,'complete',1 FROM classification_scope;
+    INSERT INTO classification_evidence
+    SELECT 'scope',s.id,i.decision_id,d.story_episode_id,CAST(s.source_key AS INTEGER)-100,s.source_key,
+    CASE s.source_key WHEN '105' THEN 'canon' ELSE 'mixed' END,1
+    FROM source_episode s JOIN current_identity i ON i.source_episode_id=s.id
+    JOIN decision_part d ON d.decision_id=i.decision_id JOIN source_entry e ON e.id=s.entry_id
+    WHERE s.source_key IN ('104','105') AND e.external_key='12';
+  `]);
+  await page.setViewportSize({width:375,height:760});
+  await page.emulateMedia({reducedMotion:"reduce"});
+  await page.reload();
+  await site.nav("Library").click();
+  const center=page.getByRole("region",{name:"Review center"});
+  await center.getByText("Explicit additions · 2").press("Enter");
+  await center.getByRole("link",{name:/Chained Soldier/}).first().click();
+  const batch=page.getByRole("group",{name:"Approve explicit additions"});
+  await expect(batch.getByRole("button")).toBeDisabled();
+  await batch.getByRole("checkbox").first().press("Space");
+  await expect(batch.getByRole("checkbox").first()).toBeFocused();
+  await batch.getByRole("checkbox").last().check();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+  await batch.getByRole("button",{name:"Accept selected (2)"}).click();
+  await expect(site.button("Accepted evidence")).toBeVisible();
+  await site.button("Accepted evidence").click();
+  await expect(page.locator(".episode-row")).toHaveCount(2);
+  await page.locator(".episode-row").first().press("Enter");
+  await site.button("Undo approval").click();
+  await expect(page.locator(".episode-row")).toHaveCount(1);
+  await page.locator(".episode-row").first().press("Enter");
+  await site.button("Accept Canon").click();
+  await expect(site.button("Explicit additions")).toHaveCount(0);
+  expect(site.mock.writes).toEqual([]);
+  expect(execFileSync("sqlite3",[site.db,"SELECT count(*) FROM classification_decision"]).toString().trim()).toBe("4");
 });

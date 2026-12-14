@@ -76,6 +76,7 @@ struct Controls {
     busy: RwSignal<bool>,
     job: RwSignal<Job>,
     setup: RwSignal<bool>,
+    reopen_identity: RwSignal<Option<String>>,
 }
 
 impl Controls {
@@ -164,6 +165,23 @@ impl Controls {
         self.message("Checking the series match…".into(), false);
         spawn_local(async move {
             match link_anidb(id, slug, aid).await {
+                Ok(text) => {
+                    self.message(text, false);
+                    self.reload().await;
+                }
+                Err(e) => self.fail(e),
+            }
+        });
+    }
+
+    fn approve(self, id: String, tokens: Vec<String>) {
+        if self.busy.get_untracked() {
+            return;
+        }
+        self.busy.set(true);
+        self.message("Checking selected episodes…".into(), false);
+        spawn_local(async move {
+            match approve_episode_labels(id, tokens).await {
                 Ok(text) => {
                     self.message(text, false);
                     self.reload().await;
@@ -274,6 +292,7 @@ fn Dashboard(initial: Library) -> impl IntoView {
         }),
         data: RwSignal::new(initial),
         setup: RwSignal::new(false),
+        reopen_identity: RwSignal::new(None),
     };
     provide_context(ui);
     let query = use_query_map();
@@ -500,7 +519,7 @@ fn Collection(guides: bool, shows: Vec<Summary>, synced: Option<String>) -> impl
             </div>
         </div>
         <div class="wrap content">
-            {(!guides).then(|| view!{ <LabelIndex shows=shows /> })}
+            {(!guides).then(|| view!{ <section aria-label="Review center"><LabelIndex shows=shows /></section> })}
             {(total > 0)
                 .then(move || {
                     view! {
@@ -725,6 +744,8 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
         All,
         Collection,
         Pending,
+        Accepted,
+        Dismissed,
         Proposals,
         Differences,
         Manual,
@@ -737,6 +758,11 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
                 Self::Differences => e.label_review.as_ref().is_some_and(|r| {
                     !r.dismissed && r.preview.as_ref().is_some_and(|p| p.discrepancy)
                 }),
+                Self::Accepted => e
+                    .label_review
+                    .as_ref()
+                    .is_some_and(|r| r.accepted.is_some()),
+                Self::Dismissed => e.label_review.as_ref().is_some_and(|r| r.dismissed),
                 Self::Proposals => e.label_review.as_ref().is_some_and(|r| {
                     !r.dismissed && r.preview.as_ref().is_some_and(|p| p.addition)
                 }),
@@ -757,7 +783,13 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
     let mode = query.with_untracked(|q| q.get("labels"));
     let proposals = items.iter().any(|e| Proposals.includes(e));
     let differences = items.iter().any(|e| Differences.includes(e));
-    let initial = if mode.as_deref() == Some("differences") && differences {
+    let accepted = items.iter().any(|e| Accepted.includes(e));
+    let dismissed = items.iter().any(|e| Dismissed.includes(e));
+    let initial = if mode.as_deref() == Some("accepted") && accepted {
+        Accepted
+    } else if mode.as_deref() == Some("dismissed") && dismissed {
+        Dismissed
+    } else if mode.as_deref() == Some("differences") && differences {
         Differences
     } else if mode.as_deref() == Some("proposals") && proposals {
         Proposals
@@ -787,6 +819,12 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
     if differences {
         filters.push(Differences);
     }
+    if accepted {
+        filters.push(Accepted);
+    }
+    if dismissed {
+        filters.push(Dismissed);
+    }
     if proposals {
         filters.push(Proposals);
     }
@@ -802,6 +840,26 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
     if plex {
         items.reverse();
     }
+    let options: Vec<_> = items
+        .iter()
+        .filter_map(|e| {
+            let r = e.label_review.as_ref()?;
+            let proposal = r.preview.as_ref()?;
+            if !proposal.addition || !r.can_accept() {
+                return None;
+            }
+            Some((
+                r.token.clone()?,
+                format!(
+                    "S{:02} E{:02} · {} → {}",
+                    e.season?,
+                    e.number?,
+                    e.title,
+                    proposal.proposed?.label()
+                ),
+            ))
+        })
+        .collect();
     let items = StoredValue::new(items);
     view! {
         {(pending>0).then(||view!{
@@ -828,7 +886,7 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
                                 on:click=move |_| filter.set(kind)
                             >
                                 {if let Kind(k) = kind { Some(view! { <i class=k.label() /> }) } else { None }}
-                                {match kind { All => "All", Collection => "Collection", Pending => "Needs review", Proposals => "Explicit additions", Differences => "Provider differences", Manual => "Your labels", Kind(k) => k.label() }}
+                                {match kind { All => "All", Collection => "Collection", Pending => "Needs review", Accepted => "Accepted evidence", Dismissed => "Dismissed reviews", Proposals => "Explicit additions", Differences => "Provider differences", Manual => "Your labels", Kind(k) => k.label() }}
                                 <span>{count}</span>
                             </button>
                         }
@@ -836,6 +894,9 @@ fn EpisodeList(items: Vec<Episode>, plex: bool, id: StoredValue<String>) -> impl
                     .collect_view()}
             </div>
         </div>
+        {(!options.is_empty()).then(||view!{
+            <div hidden=move ||filter.get()!=Proposals><labels::BatchApproval options=options id=id /></div>
+        })}
         <ol>
             {move || {
                 let selected = filter.get();
