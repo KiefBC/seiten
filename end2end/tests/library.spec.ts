@@ -23,7 +23,7 @@ function mockState() {
     metadata: new Map<number, {title?:string; originallyAvailableAt:string}>(),
     machine: "machine1", section: 2, html: false, fail: false, omitKey: "",
     pageFault: null as "changed total" | "duplicate key" | null,
-    disputed: false, supplementalId: 0, holdEpisodes: false, episodeIds: false, auditParts:false, changedEdition:false,
+    publicSeriesId: 0, disputed: false, supplementalId: 0, holdEpisodes: false, episodeIds: false, auditParts:false, changedEdition:false,
     releaseEpisodes: undefined as (() => void) | undefined,
     scans: 0, aniListAttempts: 0, missing: -1,
     writes: [] as URL[],
@@ -111,7 +111,7 @@ const test = base.extend<{site: Site; selectAnimation: boolean; mappingCache: bo
           const offset = Number(req.headers["x-plex-container-start"]);
           return send({ size: 1, totalSize: 2, offset, Metadata: [
             offset === 0 ? { ratingKey: "11", ...mock.series, Genre: [{tag:"Action"},{tag:"Slice of Life"},{tag:"Adventure"}], thumb: "/library/metadata/11/thumb/700" }
-              : { ratingKey: "12", ...(mock.disputed ? {year:2005,title:"Basilisk"} : mock.supplementalId ? {year:2024,title:"Chained Soldier"} : {title: mock.changedEdition?"Another edition":"Unlisted Show"}), Genre: [{tag:"Slice of Life"},{tag:"Action"}], Country: [{tag:selectAnimation?"USA":"Japan"}], thumb: "/library/collections" },
+              : { ratingKey: "12", ...(mock.publicSeriesId && {guid:"plex://show/abcdefabcdefabcdefabcdef",Guid:[{id:"tvdb://"+mock.publicSeriesId},{id:"https://secret.invalid/token"}]}), ...(mock.disputed ? {year:2005,title:"Basilisk"} : mock.supplementalId ? {year:2024,title:"Chained Soldier"} : {title: mock.changedEdition?"Another edition":"Unlisted Show"}), Genre: [{tag:"Slice of Life"},{tag:"Action"}], Country: [{tag:selectAnimation?"USA":"Japan"}], thumb: "/library/collections" },
           ] });
         }
         case "/library/metadata/11/thumb/700":
@@ -954,7 +954,7 @@ test.describe("explicit Plex section", () => {
   });
 });
 
-// The fixture starts on v14. Attach simulated historical evidence only after
+// The fixture starts on v15. Attach simulated historical evidence only after
 // proving the same TVDB ID on a new installation carries no editorial claims.
 function archiveFixture(db:string, disputed:boolean) {
   const row = disputed
@@ -969,6 +969,33 @@ function archiveFixture(db:string, disputed:boolean) {
     JOIN source_entry e ON e.id=s.entry_id JOIN current_identity i ON i.source_episode_id=s.id
     JOIN legacy_record r ON r.tvdb=b.tvdb;`]);
 }
+
+test("identifier preview is scoped, private, and reports changed series IDs once",async({page,site})=>{
+  site.mock.episodeIds=true;
+  site.mock.publicSeriesId=361140;
+  await site.sync();
+  site.mock.publicSeriesId=473467;
+  await site.sync();
+  await site.sync();
+  await site.nav("Library").click();
+  await page.locator(".card").filter({hasText:"Unlisted Show"}).click();
+  await page.setViewportSize({width:375,height:780});
+  const panel=page.locator(".provider-identity");
+  await panel.getByText("Episode identifiers",{exact:true}).focus();
+  await page.keyboard.press("Enter");
+  await expect(panel).toContainText("Plex supplied public IDs for 6 episodes");
+  await expect(panel).toContainText("361140 → 473467");
+  await expect(panel.getByRole("link",{name:/TheTVDB 473467/})).toHaveAttribute("href","https://thetvdb.com/dereferrer/series/473467");
+  await expect(panel).not.toContainText(/secret|abcdef|retired|merge confirmed/i);
+  await panel.getByText("Compare episode order").click();
+  await expect(panel).toContainText("tvdb 3005");
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);
+  const sql=(q:string)=>execFileSync("sqlite3",[site.db,q],{encoding:"utf8"}).trim();
+  expect(sql("SELECT count(*) FROM provider_snapshot")).toBe("3");
+  expect(sql("SELECT count(*) FROM provider_check")).toBe("0");
+  expect(sql("SELECT count(*) FROM plex_guid WHERE external_id LIKE '%secret%'")).toBe("0");
+  expect(site.mock.writes).toHaveLength(0);
+});
 
 test("a new library with no guide or cache still syncs and offers local review", async ({page,site})=>{
   execFileSync("sqlite3",[site.db,"DELETE FROM episodes; DELETE FROM series;"]);

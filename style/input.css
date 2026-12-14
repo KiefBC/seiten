@@ -769,3 +769,6 @@ body:has(#site-menu[open]) { overflow: hidden }
 .label-index a { display:flex; gap:12px; align-items:center; justify-content:space-between; border-top:1px solid var(--line); padding:10px 0 }
 .label-index b { color:var(--soft) }
 .label-index a:hover { color:var(--sea) }
+
+.provider-identity { overflow-wrap:anywhere }
+.provider-identity .review-links { display:flex; gap:12px; flex-wrap:wrap }

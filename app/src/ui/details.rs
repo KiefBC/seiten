@@ -190,6 +190,7 @@ pub(super) fn Detail(show: Summary) -> impl IntoView {
                         })
                 }}
             </div>
+            {show.plex.then(||view!{ <ProviderIdentity id=id /> })}
             {(show.plex && saved_guides)
                 .then(move || {
                     view! {
@@ -485,6 +486,43 @@ fn EpisodeReviews(id: StoredValue<String>, mut reviews: Vec<EpisodeReview>) -> i
                     </div>
                 }
             }).collect_view()}
+        </details>
+    }
+}
+
+#[component]
+fn ProviderIdentity(id: StoredValue<String>) -> impl IntoView {
+    let data = RwSignal::new(None::<IdentityPreview>);
+    let loading = RwSignal::new(false);
+    let failed = RwSignal::new(false);
+    view! {
+        <details class="provider-identity" on:toggle=move |_|{
+            if loading.get_untracked(){return}
+            loading.set(true);
+            spawn_local(async move{
+                match get_provider_identity(id.get_value()).await{
+                    Ok(preview)=>{data.try_set(Some(preview));failed.try_set(false);}
+                    Err(_)=>{failed.try_set(true);}
+                }
+                loading.try_set(false);
+            });
+        }>
+            <summary>"Episode identifiers"</summary>
+            <p>"Evidence preview only. Your labels and collections stay unchanged."</p>
+            {move ||failed.get().then(||view!{<p>"Could not read saved evidence. Reopen to retry."</p>})}
+            {move ||data.get().map(|report|{
+                let count=report.observed;
+                view!{
+                    <p>{format!("Plex supplied public IDs for {count} episodes.")}</p>
+                    <div class="review-links">{report.series.into_iter().map(|(name,url)|view!{<a href=url rel="noreferrer noopener" target="_blank">{name}" ↗"</a>}).collect_view()}</div>
+                    <div class="review-links">{report.providers.into_iter().map(|(name,url)|view!{<a href=url rel="noreferrer noopener" target="_blank">"Data from "{name}" ↗"</a>}).collect_view()}</div>
+                    {report.messages.into_iter().map(|text|view!{<p>{text}</p>}).collect_view()}
+                    {(!report.episodes.is_empty()).then(||view!{
+                        <details><summary>"Compare episode order"</summary>
+                        {report.episodes.into_iter().map(|text|view!{<p>{text}</p>}).collect_view()}</details>
+                    })}
+                }
+            })}
         </details>
     }
 }
